@@ -1,6 +1,9 @@
 import assert from "node:assert/strict";
+import fs from "node:fs";
 import http from "node:http";
 import type { AddressInfo } from "node:net";
+import os from "node:os";
+import path from "node:path";
 import { after, before, describe, it } from "node:test";
 import { createServer, loadConfig } from "./index.js";
 
@@ -47,7 +50,8 @@ describe("loadConfig", () => {
 });
 
 describe("HTTP server", () => {
-  const server = createServer({ port: 0, dataDir: "/tmp/miniapp-test" });
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), "miniapp-http-test-"));
+  const server = createServer({ port: 0, dataDir });
   let baseUrl = "";
   let port = 0;
 
@@ -64,6 +68,7 @@ describe("HTTP server", () => {
     await new Promise<void>((resolve, reject) => {
       server.close((err) => (err ? reject(err) : resolve()));
     });
+    fs.rmSync(dataDir, { recursive: true, force: true });
   });
 
   it("GET /healthz returns 200 and { ok: true }", async () => {
