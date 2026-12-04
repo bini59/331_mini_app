@@ -3,6 +3,7 @@ import http, { type IncomingMessage, type Server, type ServerResponse } from "no
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { loadApps, renderHubHtml, resolveAppFile, type RegisteredApp } from "./apps.js";
+import { handleYtGrowthRequest, type YtGrowthOptions } from "./apps/yt-growth.js";
 import {
   isValidKvKey,
   KvInvalidKeyError,
@@ -17,6 +18,7 @@ export interface ServerConfig {
   port: number;
   dataDir: string;
   appsDir?: string;
+  ytGrowthIngestToken?: string;
 }
 
 export interface AppRegistry {
@@ -41,10 +43,16 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): ServerConfig {
 
   const dataDir = env.DATA_DIR?.trim() || "/data";
   const appsDir = env.APPS_DIR?.trim();
+  const ytGrowthIngestToken = env.YT_GROWTH_INGEST_TOKEN || env.INGEST_TOKEN;
 
-  return appsDir
-    ? { port: parsedPort, dataDir, appsDir }
-    : { port: parsedPort, dataDir };
+  const config: ServerConfig = { port: parsedPort, dataDir };
+  if (appsDir) {
+    config.appsDir = appsDir;
+  }
+  if (ytGrowthIngestToken) {
+    config.ytGrowthIngestToken = ytGrowthIngestToken;
+  }
+  return config;
 }
 
 function sendJson(
@@ -359,6 +367,7 @@ export function handleRequest(
   res: ServerResponse,
   registry: AppRegistry = { apps: [], byName: new Map() },
   kvStore?: KvStore,
+  ytGrowthOptions?: YtGrowthOptions,
 ): void {
   const method = req.method ?? "GET";
   const isReadMethod = method === "GET" || method === "HEAD";
@@ -413,6 +422,13 @@ export function handleRequest(
       { apps: registry.apps.map((app) => app.manifest) },
       headOnly,
     );
+    return;
+  }
+
+  if (
+    ytGrowthOptions &&
+    handleYtGrowthRequest(req, res, pathname, method, headOnly, ytGrowthOptions)
+  ) {
     return;
   }
 
@@ -483,9 +499,16 @@ export function createServer(config: ServerConfig = loadConfig()): Server {
   const appsDir = path.resolve(config.appsDir ?? path.join(process.cwd(), "apps"));
   const registry = createAppRegistry(appsDir);
   const kvStore = new KvStore(config.dataDir);
+  const ytGrowthOptions: YtGrowthOptions = {
+    dataDir: config.dataDir,
+    getIngestToken:
+      config.ytGrowthIngestToken !== undefined
+        ? () => config.ytGrowthIngestToken
+        : () => process.env.YT_GROWTH_INGEST_TOKEN || process.env.INGEST_TOKEN,
+  };
 
   const server = http.createServer((req, res) => {
-    handleRequest(req, res, registry, kvStore);
+    handleRequest(req, res, registry, kvStore, ytGrowthOptions);
   });
 
   server.on("close", () => {
