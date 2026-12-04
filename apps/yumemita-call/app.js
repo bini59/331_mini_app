@@ -1,4 +1,5 @@
 import {
+  NO_CALL_DEFAULT_MESSAGE,
   TIERS,
   TIER_META,
   buildCheersUrl,
@@ -11,6 +12,7 @@ import {
   filterSongs,
   formatSeconds,
   generateSongId,
+  hasSongCall,
   moveSongInTier,
   normalizeGuideData,
   normalizeSongsOrder,
@@ -403,6 +405,7 @@ function buildSongEditorForm({ initialSong, submitLabel, onCancel, onSubmit }) {
         titleJa: "",
         titleKo: "",
         slug: "",
+        hasCall: true,
         callSummary: "",
         memo: "",
         videos: [],
@@ -434,34 +437,58 @@ function buildSongEditorForm({ initialSong, submitLabel, onCancel, onSubmit }) {
     }
     field.append(label, input);
     grid.append(field);
-    return input;
+    return { input, label };
   }
 
-  const tierInput = makeInputField("중요도 티어 *", "tier", { type: "select", value: draft.tier });
-  const slugInput = makeInputField("yumemita-cheers slug", "slug", {
+  const { input: tierInput } = makeInputField("중요도 티어 *", "tier", { type: "select", value: draft.tier });
+  const { input: slugInput } = makeInputField("yumemita-cheers slug", "slug", {
     placeholder: "예: Commignitestheheart",
     value: draft.slug,
   });
-  const titleJaInput = makeInputField("곡명 (일본어/원제) *", "titleJa", {
+  const { input: titleJaInput } = makeInputField("곡명 (일본어/원제) *", "titleJa", {
     placeholder: "예: コミュ着火Fire!",
     value: draft.titleJa,
   });
-  const titleKoInput = makeInputField("곡명 (한국어 표기)", "titleKo", {
+  const { input: titleKoInput } = makeInputField("곡명 (한국어 표기)", "titleKo", {
     placeholder: "예: 코뮤착카 Fire!",
     value: draft.titleKo,
   });
-  const callSummaryInput = makeInputField("핵심 콜 요약 (한국어) *", "callSummary", {
+
+  const noCallField = createEl("div", { className: "form-field full" });
+  const noCallLabel = createEl("label", { className: "form-checkbox-label" });
+  const noCallInput = createEl("input", { type: "checkbox" });
+  noCallInput.checked = draft.hasCall === false;
+  noCallLabel.append(
+    noCallInput,
+    createEl("span", { text: "콜 없음 (고유 콜 없음 — 감상/펜라이트 위주)" }),
+  );
+  noCallField.append(noCallLabel);
+  grid.append(noCallField);
+
+  const { input: callSummaryInput, label: callSummaryLabel } = makeInputField("핵심 콜 요약 (한국어) *", "callSummary", {
     type: "textarea",
     full: true,
     placeholder: "예: Oi!×16 / 클랩 / 사비 구호",
     value: draft.callSummary,
   });
-  const memoInput = makeInputField("타이밍·팁 메모", "memo", {
+  const { input: memoInput } = makeInputField("타이밍·팁 메모", "memo", {
     type: "textarea",
     full: true,
     placeholder: "예: 인트로 직후 클랩 8박자 후 Oi!×16 시작",
     value: draft.memo,
   });
+
+  function syncNoCallFieldState() {
+    if (noCallInput.checked) {
+      callSummaryLabel.textContent = "안내 문구 (선택 — 비워두면 기본 안내 표시)";
+      callSummaryInput.placeholder = NO_CALL_DEFAULT_MESSAGE;
+    } else {
+      callSummaryLabel.textContent = "핵심 콜 요약 (한국어) *";
+      callSummaryInput.placeholder = "예: Oi!×16 / 클랩 / 사비 구호";
+    }
+  }
+  syncNoCallFieldState();
+  noCallInput.addEventListener("change", syncNoCallFieldState);
 
   const videosSection = createEl("div", { className: "editor-videos-section" });
   const videosHeader = createEl("div", { className: "editor-videos-header" });
@@ -627,16 +654,17 @@ function buildSongEditorForm({ initialSong, submitLabel, onCancel, onSubmit }) {
     const titleJa = titleJaInput.value.trim();
     const titleKo = titleKoInput.value.trim();
     const slug = slugInput.value.trim();
+    const hasCall = !noCallInput.checked;
     const callSummary = callSummaryInput.value.trim();
     const memo = memoInput.value.trim();
-    const tier = TIERS.includes(tierInput.value) ? tierInput.value : "B";
+    const tier = TIERS.includes(tierInput.value) ? tierInput.value : "C";
 
     if (!titleJa) {
       errorEl.textContent = "곡명(일본어/원제)을 입력해 주세요.";
       errorEl.hidden = false;
       return;
     }
-    if (!callSummary) {
+    if (hasCall && !callSummary) {
       errorEl.textContent = "핵심 콜 요약을 입력해 주세요.";
       errorEl.hidden = false;
       return;
@@ -679,6 +707,7 @@ function buildSongEditorForm({ initialSong, submitLabel, onCancel, onSubmit }) {
       titleJa,
       titleKo,
       slug,
+      hasCall,
       callSummary,
       memo,
       videos: parsedVideos,
@@ -739,11 +768,13 @@ function rerenderSongCard(songId) {
 
 function createSongCard(song) {
   const isLearned = state.learnedIds.has(song.id);
+  const hasCall = hasSongCall(song);
   const card = createEl("article", {
-    className: `song-card${isLearned ? " is-learned" : ""}`,
+    className: `song-card${isLearned ? " is-learned" : ""}${hasCall ? "" : " is-no-call"}`,
     attrs: {
       "data-song-id": song.id,
       "data-tier": song.tier,
+      "data-has-call": String(hasCall),
     },
   });
 
@@ -756,6 +787,14 @@ function createSongCard(song) {
       text: TIER_META[song.tier]?.badgeLabel ?? song.tier,
     }),
   );
+  if (!hasCall) {
+    badges.append(
+      createEl("span", {
+        className: "no-call-badge",
+        text: "콜 없음",
+      }),
+    );
+  }
 
   const titleJa = createEl("h3", { className: "song-title-ja", text: song.titleJa });
   titleWrap.append(badges, titleJa);
@@ -786,9 +825,21 @@ function createSongCard(song) {
   header.append(titleWrap, learnedLabel);
   card.append(header);
 
-  const callBox = createEl("div", { className: "call-box" });
-  callBox.append(createEl("span", { className: "call-box-label", text: "핵심 콜 요약" }));
-  callBox.append(createEl("p", { className: "call-summary-text", text: song.callSummary }));
+  const callBox = createEl("div", { className: `call-box${hasCall ? "" : " call-box-no-call"}` });
+  if (hasCall) {
+    callBox.append(createEl("span", { className: "call-box-label", text: "핵심 콜 요약" }));
+    callBox.append(createEl("p", { className: "call-summary-text", text: song.callSummary }));
+  } else {
+    callBox.append(createEl("span", { className: "call-box-label", text: "콜 없음 안내" }));
+    if (!song.callSummary) {
+      callBox.append(createEl("p", { className: "call-summary-text", text: NO_CALL_DEFAULT_MESSAGE }));
+    } else if (song.callSummary.includes("콜 없음")) {
+      callBox.append(createEl("p", { className: "call-summary-text", text: song.callSummary }));
+    } else {
+      callBox.append(createEl("p", { className: "no-call-notice", text: NO_CALL_DEFAULT_MESSAGE }));
+      callBox.append(createEl("p", { className: "call-summary-text", text: song.callSummary }));
+    }
+  }
   if (song.memo) {
     callBox.append(createEl("p", { className: "song-memo", text: song.memo }));
   }
@@ -901,11 +952,39 @@ function createSongCard(song) {
     }
     tierSelect.value = song.tier;
     tierSelect.disabled = state.busy;
-    tierSelect.addEventListener("change", () => {
+    tierSelect.addEventListener("change", async () => {
       const nextSongs = changeSongTier(state.guide.songs, song.id, tierSelect.value);
-      void saveGuideToKv({ ...state.guide, songs: nextSongs }, "티어 변경 및 저장됨");
+      const ok = await saveGuideToKv({ ...state.guide, songs: nextSongs }, "티어 변경 및 저장됨");
+      if (!ok) {
+        tierSelect.value = song.tier;
+      }
     });
     tierLabel.append(tierSelect);
+
+    const noCallLabel = createEl("label", { className: "edit-no-call-toggle" });
+    const noCallToggle = createEl("input", {
+      type: "checkbox",
+      attrs: {
+        "data-busy-control": "true",
+        "aria-label": `${song.titleJa} 콜 없음 설정`,
+      },
+    });
+    noCallToggle.checked = !hasCall;
+    noCallToggle.disabled = state.busy;
+    noCallToggle.addEventListener("change", async () => {
+      const nextHasCall = !noCallToggle.checked;
+      const nextSongs = state.guide.songs.map((s) =>
+        s.id === song.id ? { ...s, hasCall: nextHasCall } : s,
+      );
+      const ok = await saveGuideToKv(
+        { ...state.guide, songs: nextSongs },
+        nextHasCall ? "콜 있음으로 변경 및 저장됨" : "콜 없음으로 변경 및 저장됨",
+      );
+      if (!ok) {
+        noCallToggle.checked = !hasCall;
+      }
+    });
+    noCallLabel.append(noCallToggle, createEl("span", { text: "콜 없음" }));
 
     const upBtn = createEl("button", {
       className: "btn btn-ghost btn-sm",
@@ -967,7 +1046,7 @@ function createSongCard(song) {
       });
     });
 
-    editControls.append(tierLabel, upBtn, downBtn, editBtn, delBtn);
+    editControls.append(tierLabel, noCallLabel, upBtn, downBtn, editBtn, delBtn);
     card.append(editControls);
 
     if (isEditing) {

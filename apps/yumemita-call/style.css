@@ -20,6 +20,12 @@
   --tier-b-bg: #ecfdf5;
   --tier-b-text: #047857;
   --tier-b-border: #a7f3d0;
+  --tier-c-bg: #fffbeb;
+  --tier-c-text: #b45309;
+  --tier-c-border: #fde68a;
+  --no-call-bg: #f1f5f9;
+  --no-call-text: #475569;
+  --no-call-border: #cbd5e1;
   --ok-bg: #ecfdf5;
   --ok-text: #047857;
   --warn-bg: #fffbeb;
@@ -53,6 +59,12 @@
     --tier-b-bg: rgba(16, 185, 129, 0.16);
     --tier-b-text: #6ee7b7;
     --tier-b-border: rgba(16, 185, 129, 0.35);
+    --tier-c-bg: rgba(245, 158, 11, 0.16);
+    --tier-c-text: #fcd34d;
+    --tier-c-border: rgba(245, 158, 11, 0.35);
+    --no-call-bg: rgba(148, 163, 184, 0.16);
+    --no-call-text: #cbd5e1;
+    --no-call-border: rgba(148, 163, 184, 0.35);
     --ok-bg: rgba(16, 185, 129, 0.16);
     --ok-text: #34d399;
     --warn-bg: rgba(245, 158, 11, 0.16);
@@ -302,7 +314,7 @@ code {
 
 .tier-progress-grid {
   display: grid;
-  grid-template-columns: repeat(3, 1fr);
+  grid-template-columns: repeat(4, 1fr);
   gap: 8px;
   margin-top: 12px;
 }
@@ -575,6 +587,24 @@ code {
   border-color: var(--tier-b-border);
 }
 
+.tier-badge-C {
+  background: var(--tier-c-bg);
+  color: var(--tier-c-text);
+  border-color: var(--tier-c-border);
+}
+
+.no-call-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 9px;
+  border-radius: 999px;
+  font-size: 0.75rem;
+  font-weight: 800;
+  background: var(--no-call-bg);
+  color: var(--no-call-text);
+  border: 1px solid var(--no-call-border);
+}
+
 .song-title-ja {
   margin: 0;
   font-size: 1.18rem;
@@ -621,6 +651,11 @@ code {
   margin-bottom: 12px;
 }
 
+.call-box-no-call {
+  border-style: dashed;
+  border-color: var(--border-strong);
+}
+
 .call-box-label {
   display: block;
   font-size: 0.74rem;
@@ -628,6 +663,17 @@ code {
   color: var(--accent);
   margin-bottom: 4px;
   letter-spacing: 0.02em;
+}
+
+.call-box-no-call .call-box-label {
+  color: var(--no-call-text);
+}
+
+.no-call-notice {
+  margin: 0 0 4px;
+  font-size: 0.9rem;
+  font-weight: 700;
+  color: var(--muted);
 }
 
 .call-summary-text {
@@ -861,6 +907,39 @@ code {
   font-size: 0.82rem;
 }
 
+.song-edit-controls label.edit-no-call-toggle {
+  padding: 4px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--border-strong);
+  background: var(--surface);
+  color: var(--text);
+  font-weight: 600;
+  cursor: pointer;
+  user-select: none;
+}
+
+.edit-no-call-toggle input[type="checkbox"],
+.form-field input[type="checkbox"] {
+  width: 17px;
+  height: 17px;
+  padding: 0;
+  margin: 0;
+  flex-shrink: 0;
+  accent-color: var(--accent);
+  cursor: pointer;
+}
+
+.form-field label.form-checkbox-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  cursor: pointer;
+  color: var(--text);
+  font-size: 0.86rem;
+  font-weight: 600;
+  user-select: none;
+}
+
 .song-editor-form {
   margin-top: 14px;
   padding: 16px;
@@ -1013,6 +1092,12 @@ code {
   margin: 6px 0 0;
   font-size: 0.78rem;
   color: var(--subtle);
+}
+
+@media (max-width: 780px) {
+  .tier-progress-grid {
+    grid-template-columns: repeat(2, 1fr);
+  }
 }
 
 @media (max-width: 640px) {

@@ -19,12 +19,15 @@ interface SongVideo {
   timestamps: TimestampEntry[];
 }
 
+type SongTier = "S" | "A" | "B" | "C";
+
 interface SongItem {
   id: string;
-  tier: "S" | "A" | "B";
+  tier: SongTier;
   titleJa: string;
   titleKo: string;
   slug: string;
+  hasCall?: boolean;
   callSummary: string;
   memo: string;
   videos: SongVideo[];
@@ -61,10 +64,11 @@ interface HelpersModule {
     total: number;
     learned: number;
     percent: number;
-    byTier: Record<"S" | "A" | "B", { total: number; learned: number; percent: number }>;
+    byTier: Record<SongTier, { total: number; learned: number; percent: number }>;
   };
   moveSongInTier: (songs: SongItem[], songId: string, direction: number) => SongItem[];
-  changeSongTier: (songs: SongItem[], songId: string, nextTier: "S" | "A" | "B") => SongItem[];
+  changeSongTier: (songs: SongItem[], songId: string, nextTier: SongTier) => SongItem[];
+  hasSongCall: (song: Partial<SongItem>) => boolean;
   normalizeGuideData: (raw: unknown, fallback: DefaultGuide) => DefaultGuide | null;
   generateSongId: (titleJa: string, existingIds?: Iterable<string>) => string;
 }
@@ -90,13 +94,13 @@ describe("yumemita-call manifest and default-songs.json", () => {
     assert.ok(app.manifest.title.length > 0);
   });
 
-  it("contains 5 members, common video, and 21 valid songs (6 S, 7 A, 8 B)", () => {
+  it("contains 5 members, common video, and 32 valid songs (6 S, 9 A, 8 B, 9 C)", () => {
     const guide = loadDefaultGuide();
     assert.equal(guide.members.length, 5);
     assert.equal(guide.commonVideo.videoId, "yw2v0uH4RQw");
-    assert.equal(guide.songs.length, 21);
+    assert.equal(guide.songs.length, 32);
 
-    const tierCounts = { S: 0, A: 0, B: 0 };
+    const tierCounts: Record<SongTier, number> = { S: 0, A: 0, B: 0, C: 0 };
     const seenIds = new Set<string>();
     const youtubeIdRe = /^[A-Za-z0-9_-]{11}$/;
 
@@ -105,7 +109,7 @@ describe("yumemita-call manifest and default-songs.json", () => {
       assert.equal(seenIds.has(song.id), false, `duplicate song id: ${song.id}`);
       seenIds.add(song.id);
 
-      assert.ok(song.tier === "S" || song.tier === "A" || song.tier === "B");
+      assert.ok(song.tier === "S" || song.tier === "A" || song.tier === "B" || song.tier === "C");
       tierCounts[song.tier] += 1;
 
       assert.ok(song.titleJa.length > 0);
@@ -119,7 +123,36 @@ describe("yumemita-call manifest and default-songs.json", () => {
       }
     }
 
-    assert.deepEqual(tierCounts, { S: 6, A: 7, B: 8 });
+    assert.deepEqual(tierCounts, { S: 6, A: 9, B: 8, C: 9 });
+
+    const bySlug = new Map(guide.songs.map((song) => [song.slug, song]));
+    assert.equal(bySlug.get("myu-tantomyu-tanto")?.tier, "A");
+    assert.equal(bySlug.get("FaceTheNext")?.tier, "A");
+    assert.equal(bySlug.get("FaceTheNext")?.videos[0]?.videoId, "vuMUMWARZ4g");
+
+    const expectedCTierSlugs = [
+      "YoUkNOwtheoverture",
+      "yawayawaNERDtyoFreQuency",
+      "ichibannohikari",
+      "utyuunofushigi",
+      "yumehatrueend",
+      "inmywords",
+      "nikoichimirai",
+      "telepathy",
+      "ainomugen",
+    ];
+    for (const slug of expectedCTierSlugs) {
+      assert.equal(bySlug.get(slug)?.tier, "C", `${slug} should be in C tier`);
+    }
+    assert.equal(bySlug.get("yumehatrueend")?.videos[0]?.videoId, "3m6JMKsF2x8");
+    assert.equal(bySlug.get("inmywords")?.videos[0]?.videoId, "keIRgf-YfSI");
+    assert.equal(bySlug.get("telepathy")?.videos[0]?.videoId, "GN_0T7cClGM");
+
+    const noCallSongs = guide.songs.filter((song) => song.hasCall === false);
+    assert.deepEqual(
+      noCallSongs.map((song) => song.slug),
+      ["telepathy", "ainomugen"],
+    );
   });
 });
 
@@ -180,6 +213,9 @@ describe("yumemita-call helpers", () => {
     const sOnly = h.filterSongs(guide.songs, { tier: "S" });
     assert.equal(sOnly.length, 6);
 
+    const cOnly = h.filterSongs(guide.songs, { tier: "C" });
+    assert.equal(cOnly.length, 9);
+
     const byKo = h.filterSongs(guide.songs, { query: "한계현실" });
     assert.equal(byKo.length, 1);
     assert.equal(byKo[0]?.slug, "genkai_genjitsu_survival_angel");
@@ -191,6 +227,20 @@ describe("yumemita-call helpers", () => {
     const byCall = h.filterSongs(guide.songs, { tier: "S", query: "노노짱" });
     assert.equal(byCall.length, 1);
     assert.equal(byCall[0]?.slug, "dongaragasshan");
+
+    const byNoCall = h.filterSongs(guide.songs, { query: "콜 없음" });
+    assert.deepEqual(
+      byNoCall.map((s) => s.slug),
+      ["telepathy", "ainomugen"],
+    );
+
+    const byNewA = h.filterSongs(guide.songs, { tier: "A", query: "みゅーたんとミュータント" });
+    assert.equal(byNewA.length, 1);
+    assert.equal(byNewA[0]?.slug, "myu-tantomyu-tanto");
+
+    const byNewC = h.filterSongs(guide.songs, { tier: "C", query: "니코이치" });
+    assert.equal(byNewC.length, 1);
+    assert.equal(byNewC[0]?.slug, "nikoichimirai");
   });
 
   it("computes overall and tier progress ignoring stale IDs", () => {
@@ -198,14 +248,16 @@ describe("yumemita-call helpers", () => {
       "commignitestheheart",
       "dongaragasshan",
       "mugen-my-world",
+      "telepathy",
       "non-existent-id",
     ]);
-    assert.equal(progress.total, 21);
-    assert.equal(progress.learned, 3);
-    assert.equal(progress.percent, Math.round((3 / 21) * 100));
+    assert.equal(progress.total, 32);
+    assert.equal(progress.learned, 4);
+    assert.equal(progress.percent, Math.round((4 / 32) * 100));
     assert.deepEqual(progress.byTier.S, { total: 6, learned: 2, percent: 33 });
-    assert.deepEqual(progress.byTier.A, { total: 7, learned: 1, percent: 14 });
+    assert.deepEqual(progress.byTier.A, { total: 9, learned: 1, percent: 11 });
     assert.deepEqual(progress.byTier.B, { total: 8, learned: 0, percent: 0 });
+    assert.deepEqual(progress.byTier.C, { total: 9, learned: 1, percent: 11 });
   });
 
   it("moves songs within tier and changes tiers cleanly", () => {
@@ -213,16 +265,25 @@ describe("yumemita-call helpers", () => {
     assert.equal(movedDown[0]?.id, "genkai-genjitsu-survival-angel");
     assert.equal(movedDown[1]?.id, "commignitestheheart");
 
-    const movedToB = h.changeSongTier(guide.songs, "commignitestheheart", "B");
-    const sCount = movedToB.filter((s) => s.tier === "S").length;
-    const bSongs = movedToB.filter((s) => s.tier === "B");
+    const movedToC = h.changeSongTier(guide.songs, "commignitestheheart", "C");
+    const sCount = movedToC.filter((s) => s.tier === "S").length;
+    const cSongs = movedToC.filter((s) => s.tier === "C");
     assert.equal(sCount, 5);
-    assert.equal(bSongs[bSongs.length - 1]?.id, "commignitestheheart");
+    assert.equal(cSongs.length, 10);
+    assert.equal(cSongs[cSongs.length - 1]?.id, "commignitestheheart");
+
+    const movedCUp = h.moveSongInTier(guide.songs, "ainomugen", -1);
+    const cAfterMove = movedCUp.filter((s) => s.tier === "C");
+    assert.equal(cAfterMove[cAfterMove.length - 2]?.id, "ainomugen");
+    assert.equal(cAfterMove[cAfterMove.length - 1]?.id, "telepathy");
   });
 
-  it("normalizes valid guide payloads and rejects malformed ones", () => {
+  it("normalizes valid guide payloads including C tier and hasCall, and rejects malformed ones", () => {
     assert.equal(h.normalizeGuideData(null, guide), null);
     assert.equal(h.normalizeGuideData({ songs: "bad" }, guide), null);
+    assert.equal(h.hasSongCall({}), true);
+    assert.equal(h.hasSongCall({ hasCall: true }), true);
+    assert.equal(h.hasSongCall({ hasCall: false }), false);
 
     const normalized = h.normalizeGuideData(
       {
@@ -243,6 +304,17 @@ describe("yumemita-call helpers", () => {
               },
             ],
           },
+          {
+            id: "custom-nocall",
+            tier: "C",
+            titleJa: "無コール曲",
+            titleKo: "무콜곡",
+            slug: "no-call-song",
+            hasCall: false,
+            callSummary: "",
+            memo: "감상 위주",
+            videos: [],
+          },
         ],
       },
       guide,
@@ -250,9 +322,12 @@ describe("yumemita-call helpers", () => {
 
     assert.ok(normalized);
     assert.equal(normalized.members.length, 5);
-    assert.equal(normalized.songs.length, 1);
+    assert.equal(normalized.songs.length, 2);
+    assert.equal(normalized.songs[0]?.hasCall, true);
     assert.equal(normalized.songs[0]?.videos[0]?.videoId, "H9xPwuiHVVg");
     assert.deepEqual(normalized.songs[0]?.videos[0]?.timestamps, [{ seconds: 70, label: "간주" }]);
+    assert.equal(normalized.songs[1]?.tier, "C");
+    assert.equal(normalized.songs[1]?.hasCall, false);
   });
 });
 
@@ -294,6 +369,7 @@ describe("yumemita-call HTTP & KV integration", () => {
     assert.ok(html.includes('href="/apps"'));
     assert.ok(html.includes('href="./style.css"'));
     assert.ok(html.includes('src="./app.js"'));
+    assert.ok(html.includes('data-tier="C"'));
 
     const cssRes = await fetch(`${baseUrl}/apps/yumemita-call/style.css`);
     assert.equal(cssRes.status, 200);
