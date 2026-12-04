@@ -1,0 +1,479 @@
+{
+  "version": 1,
+  "members": [
+    {
+      "role": "Vo.",
+      "name": "仲町あられ",
+      "colorName": "노랑",
+      "colorHex": "#facc15"
+    },
+    {
+      "role": "Gt.",
+      "name": "宮永ののか",
+      "colorName": "핑크",
+      "colorHex": "#f472b6"
+    },
+    {
+      "role": "Gt.",
+      "name": "峰月律",
+      "colorName": "파랑",
+      "colorHex": "#3b82f6"
+    },
+    {
+      "role": "Key.",
+      "name": "藤都子",
+      "colorName": "보라",
+      "colorHex": "#a855f7"
+    },
+    {
+      "role": "DJ&Mp.",
+      "name": "千石ユノ",
+      "colorName": "빨강",
+      "colorHex": "#ef4444"
+    }
+  ],
+  "commonVideo": {
+    "title": "센고쿠 유노(千石ユノ) 실사 콜·안무 연습 영상",
+    "description": "유메미타 주요 곡의 실전 콜·안무를 유노가 직접 시범으로 보여주는 입문자 필수 영상입니다.",
+    "videoId": "yw2v0uH4RQw",
+    "timestamps": [
+      {
+        "seconds": 0,
+        "label": "처음부터 재생"
+      }
+    ]
+  },
+  "songs": [
+    {
+      "id": "commignitestheheart",
+      "tier": "S",
+      "titleJa": "コミュ着火Fire!",
+      "titleKo": "코뮤착카 Fire!",
+      "slug": "Commignitestheheart",
+      "callSummary": "1,2,3 Fire! / Q&A VS why? SOS / 간주 Oi!×16 / Hey boys! · Hey girls! / 클랩",
+      "memo": "라이브 대표 입문곡. 인트로 카운트와 간주 Oi!×16, 성별 호응(Hey boys! / Hey girls!) 타이밍만 익히면 바로 즐길 수 있습니다.",
+      "videos": [
+        {
+          "label": "2nd LIVE",
+          "videoId": "H9xPwuiHVVg",
+          "timestamps": [
+            { "seconds": 0, "label": "처음부터" }
+          ]
+        },
+        {
+          "label": "MV",
+          "videoId": "rfA_P10FGQQ",
+          "timestamps": [
+            { "seconds": 0, "label": "처음부터" }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "genkai-genjitsu-survival-angel",
+      "tier": "S",
+      "titleJa": "限界現実サバイブ天使",
+      "titleKo": "한계현실 서바이브 천사",
+      "slug": "genkai_genjitsu_survival_angel",
+      "callSummary": "임·병·투·자·개·진·열·재·전!!(臨兵闘者皆陣烈在前) / X(엣쿠스)!! / Go to HELL / (와-이!) / 해피데이 / 클랩·점프",
+      "memo": "구호 임팩트가 큰 필수곡. 9글자 구호(임·병·투·자·개·진·열·재·전)와 X(엣쿠스)!!, Go to HELL 포인트를 유노 연습 영상으로 먼저 익혀보세요.",
+      "videos": [
+        {
+          "label": "2nd LIVE",
+          "videoId": "ASIgvee-Cag",
+          "timestamps": [
+            { "seconds": 0, "label": "처음부터" }
+          ]
+        },
+        {
+          "label": "유노 콜 연습",
+          "videoId": "yw2v0uH4RQw",
+          "timestamps": [
+            { "seconds": 0, "label": "처음부터" }
+          ]
+        },
+        {
+          "label": "MV",
+          "videoId": "W4ib6g0KeZI",
+          "timestamps": [
+            { "seconds": 0, "label": "처음부터" }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "animal-party-kaisaichu",
+      "tier": "S",
+      "titleJa": "✞animaるパーティ✞開催中✞",
+      "titleKo": "애니멀 파티 개최중",
+      "slug": "animal-party-kaisaichu",
+      "callSummary": "인트로부터 '애니멀 파티 개최중!' 반복 / 닷타노사!(だったのさ!) / 피-피-갸아갸아",
+      "memo": "인트로부터 바로 구호가 들어가며 반복 후렴이 많아 처음 봐도 따라 하기 좋습니다.",
+      "videos": [
+        {
+          "label": "유노 콜 연습",
+          "videoId": "yw2v0uH4RQw",
+          "timestamps": [
+            { "seconds": 0, "label": "처음부터" }
+          ]
+        },
+        {
+          "label": "MV",
+          "videoId": "EvbVMKvTY4U",
+          "timestamps": [
+            { "seconds": 0, "label": "처음부터" }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "dongaragasshan",
+      "tier": "S",
+      "titleJa": "どんがらがっしゃん",
+      "titleKo": "돈가라갓샨",
+      "slug": "dongaragasshan",
+      "callSummary": "Yeah! / Hey!×4 / 사비 팔 좌우 와이퍼 / 노노짱!(ののちゃん！) / 에에! / 빨리말하기(나마무기 나마고메 나마타마고 · 스모모모 모모모 모모노우치)",
+      "memo": "사비에서 팔을 좌우로 흔드는 와이퍼 동작과 노노짱! 외침, 일본어 잰말놀이 구간이 하이라이트입니다.",
+      "videos": []
+    },
+    {
+      "id": "letsachiachitraining",
+      "tier": "S",
+      "titleJa": "LET’S あちあちトレーニング！",
+      "titleKo": "아치트레",
+      "slug": "letsachiachitraining",
+      "callSummary": "인트로 클랩×8 + Oi!×16 / B멜로 (hey!)×3 / 사비 LET'S トレーニング! (hey!) / 간주 Oi!×16",
+      "memo": "규칙적인 클랩×8과 Oi!×16 리듬만 맞추면 초보자도 쉽게 호응할 수 있습니다.",
+      "videos": [
+        {
+          "label": "MV",
+          "videoId": "ZcKt-aAmKfA",
+          "timestamps": [
+            { "seconds": 0, "label": "처음부터" }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "aihasyodo",
+      "tier": "S",
+      "titleJa": "愛は衝動",
+      "titleKo": "사랑은 충동",
+      "slug": "aihasyodo",
+      "callSummary": "1절 클랩(👏) / 라스트 사비 합창(떼창) 파트 (言の葉が色付くたびに夢を見てた / どんな時代でも 大切なんだ、愛は衝動)",
+      "memo": "1절 클랩으로 분위기를 맞추고 마지막 사비 떼창 파트에 함께 목소리를 보태는 곡입니다.",
+      "videos": [
+        {
+          "label": "TV애니 #13 삽입곡",
+          "videoId": "5NZp6NKhhlQ",
+          "timestamps": [
+            { "seconds": 0, "label": "처음부터" }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "mugen-my-world",
+      "tier": "A",
+      "titleJa": "夢現妄想世界",
+      "titleKo": "몽현망상세계",
+      "slug": "mugen-my-world",
+      "callSummary": "Oi!×8 / 모부쟈나이(モブじゃない) / B멜로 세이슌 bad×4(또는 Oi!×4) / 사비 (hey!)(go!)",
+      "memo": "라이브 빈도가 높고 콜 흐름이 짜여 있어 익혀두면 만족도가 높은 곡입니다.",
+      "videos": [
+        {
+          "label": "4th LIVE",
+          "videoId": "0e51W5u_C_0",
+          "timestamps": [
+            { "seconds": 0, "label": "처음부터" }
+          ]
+        },
+        {
+          "label": "1st LIVE",
+          "videoId": "n-oXBBeDZds",
+          "timestamps": [
+            { "seconds": 0, "label": "처음부터" }
+          ]
+        },
+        {
+          "label": "유노 콜 연습",
+          "videoId": "yw2v0uH4RQw",
+          "timestamps": [
+            { "seconds": 0, "label": "처음부터" }
+          ]
+        },
+        {
+          "label": "MV",
+          "videoId": "GB2MEvY2sQk",
+          "timestamps": [
+            { "seconds": 0, "label": "처음부터" }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "korehabokutatinoseizonnoarasuji",
+      "tier": "A",
+      "titleJa": "これはぼくたちの生存のあらすじ",
+      "titleKo": "코레보쿠",
+      "slug": "korehabokutatinoseizonnoarasuji",
+      "callSummary": "ready set and find out / it's only one newtype / it's our turn / choice / alright!",
+      "memo": "영어 추임새 포인트 위주로 템포에 맞춰 짧고 힘 있게 외치면 됩니다.",
+      "videos": [
+        {
+          "label": "TV애니 OP",
+          "videoId": "Ech7Tj8ga0Y",
+          "timestamps": [
+            { "seconds": 0, "label": "처음부터" }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "tyowakuseixhenotabi",
+      "tier": "A",
+      "titleJa": "超惑星Xへの旅",
+      "titleKo": "초행성X",
+      "slug": "tyowakuseiXhenotabi",
+      "callSummary": "超惑星Xへ(초와쿠세이 엣쿠스에) / 사비 WoA!",
+      "memo": "제목 구호(초와쿠세이 엣쿠스에)와 사비의 WoA! 외침이 핵심입니다.",
+      "videos": []
+    },
+    {
+      "id": "hi-vision",
+      "tier": "A",
+      "titleJa": "Hi-Vision",
+      "titleKo": "",
+      "slug": "hi-vision",
+      "callSummary": "Oi!×16 / 클랩 / 멤버 파트 컬러",
+      "memo": "Oi!×16과 클랩 리듬 외에 각 멤버 파트에서 펜라이트 컬러 전환을 맞추면 좋습니다.",
+      "videos": [
+        {
+          "label": "3rd LIVE",
+          "videoId": "lGKvOq3Ja9k",
+          "timestamps": [
+            { "seconds": 0, "label": "처음부터" }
+          ]
+        },
+        {
+          "label": "MV",
+          "videoId": "2ecjo9jpoPM",
+          "timestamps": [
+            { "seconds": 0, "label": "처음부터" }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "bigmouth",
+      "tier": "A",
+      "titleJa": "ビッグマウス",
+      "titleKo": "빅마우스",
+      "slug": "bigmouth",
+      "callSummary": "B멜로 EveryBody Say! 직후 고미와 고미바코에(ゴミはゴミ箱へ)! / (hoo!) / 사비 가볍게 점프",
+      "memo": "B멜로 'EveryBody Say!' 신호 직후 '고미와 고미바코에!' 타이밍을 놓치지 마세요.",
+      "videos": [
+        {
+          "label": "유노 콜 연습",
+          "videoId": "yw2v0uH4RQw",
+          "timestamps": [
+            { "seconds": 0, "label": "처음부터" }
+          ]
+        },
+        {
+          "label": "MV",
+          "videoId": "z1ga6_4K2io",
+          "timestamps": [
+            { "seconds": 0, "label": "처음부터" }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "mayonakayuenchi",
+      "tier": "A",
+      "titleJa": "真夜中遊園地",
+      "titleKo": "한밤중 유원지",
+      "slug": "mayonakayuenchi",
+      "callSummary": "Oi!×16 / (Wow)",
+      "memo": "Oi!×16과 (Wow) 호응 위주로 부담 없이 따라 할 수 있습니다.",
+      "videos": [
+        {
+          "label": "MV",
+          "videoId": "QmrVn2ckUr8",
+          "timestamps": [
+            { "seconds": 0, "label": "처음부터" }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "donewtypeshavevirtualdreams",
+      "tier": "A",
+      "titleJa": "新人類は仮想世界の夢を見るか？",
+      "titleKo": "신인류는 가상세계의 꿈을 꾸는가?",
+      "slug": "donewtypeshavevirtualdreams",
+      "callSummary": "뮤-타이푸! / 보쿠타치 유메미타! 추임새 다수",
+      "memo": "그룹명 추임새('뮤-타이푸!', '보쿠타치 유메미타!')가 여러 번 등장합니다.",
+      "videos": [
+        {
+          "label": "MV",
+          "videoId": "_awcveMOhc0",
+          "timestamps": [
+            { "seconds": 0, "label": "처음부터" }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "empty-puppet",
+      "tier": "B",
+      "titleJa": "エンプティパペット",
+      "titleKo": "엠프티 퍼펫",
+      "slug": "empty_puppet",
+      "callSummary": "인트로 헤드뱅잉 / 사비 전 쇼! SHOUT SHOW(しょ! しょ! しょ!)",
+      "memo": "인트로 헤드뱅잉과 사비 직전 3연속 구호(しょ! しょ! しょ!)가 포인트입니다.",
+      "videos": [
+        {
+          "label": "유노 콜 연습",
+          "videoId": "yw2v0uH4RQw",
+          "timestamps": [
+            { "seconds": 0, "label": "처음부터" }
+          ]
+        },
+        {
+          "label": "MV",
+          "videoId": "A3lRSM6v44c",
+          "timestamps": [
+            { "seconds": 0, "label": "처음부터" }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "kohaku",
+      "tier": "B",
+      "titleJa": "コハク",
+      "titleKo": "코하쿠",
+      "slug": "kohaku",
+      "callSummary": "고유 콜 대신 클랩(👏) 위주 + Oi!×16",
+      "memo": "복잡한 가사 콜 없이 박자에 맞춘 클랩과 Oi!×16으로 호흡을 맞춥니다.",
+      "videos": [
+        {
+          "label": "1st LIVE",
+          "videoId": "fQNbASeStgM",
+          "timestamps": [
+            { "seconds": 0, "label": "처음부터" }
+          ]
+        },
+        {
+          "label": "MV",
+          "videoId": "dkeX5Qy_ths",
+          "timestamps": [
+            { "seconds": 0, "label": "처음부터" }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "dreamvoyage",
+      "tier": "B",
+      "titleJa": "Dream Voyage",
+      "titleKo": "",
+      "slug": "dreamvoyage",
+      "callSummary": "점프 포인트 + 마지막 와이퍼 + lalala 떼창 / 와-!",
+      "memo": "점프와 후반부 팔 와이퍼, lalala 합창으로 마무리하는 곡입니다.",
+      "videos": []
+    },
+    {
+      "id": "calling",
+      "tier": "B",
+      "titleJa": "Calling",
+      "titleKo": "",
+      "slug": "Calling",
+      "callSummary": "Oi!×8 / Flight, Tonight, Unite / Calling",
+      "memo": "Oi!×8 이후 영어 키워드(Flight, Tonight, Unite, Calling)를 맞춰 외칩니다.",
+      "videos": [
+        {
+          "label": "MV",
+          "videoId": "HuyK2j3EH7Y",
+          "timestamps": [
+            { "seconds": 0, "label": "처음부터" }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "trashlife",
+      "tier": "B",
+      "titleJa": "TRASH LIFE",
+      "titleKo": "",
+      "slug": "trashlife",
+      "callSummary": "TRASH LIFE 외침 + 라스트 사비 전조",
+      "memo": "후반부 라스트 사비 전조 구간의 분위기 고조와 TRASH LIFE 외침이 포인트입니다.",
+      "videos": [
+        {
+          "label": "MV",
+          "videoId": "49huUnynCPQ",
+          "timestamps": [
+            { "seconds": 0, "label": "처음부터" }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "tuning",
+      "tier": "B",
+      "titleJa": "チューニング",
+      "titleKo": "튜닝",
+      "slug": "tuning",
+      "callSummary": "멤버 컬러·분위기 위주",
+      "memo": "과한 구호보다 멤버 펜라이트 컬러와 곡 분위기에 집중해 감상합니다.",
+      "videos": [
+        {
+          "label": "MV",
+          "videoId": "rkpYy32ik7E",
+          "timestamps": [
+            { "seconds": 0, "label": "처음부터" }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "gradient",
+      "tier": "B",
+      "titleJa": "グラディエント",
+      "titleKo": "그라디언트",
+      "slug": "gradient",
+      "callSummary": "멤버 컬러·분위기 위주",
+      "memo": "멤버별 파트에 맞춰 펜라이트 색상을 바꾸며 분위기를 즐기는 곡입니다.",
+      "videos": [
+        {
+          "label": "MV",
+          "videoId": "nYkNrdsjK0k",
+          "timestamps": [
+            { "seconds": 0, "label": "처음부터" }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "tearjerker",
+      "tier": "B",
+      "titleJa": "TearJerker",
+      "titleKo": "",
+      "slug": "TearJerker",
+      "callSummary": "랩·리듬 위주 / みゅーたいぷ",
+      "memo": "빠른 랩과 리듬감을 타며 'みゅーたいぷ(뮤-타이푸)' 포인트를 맞춰줍니다.",
+      "videos": [
+        {
+          "label": "TV애니 #7 삽입곡",
+          "videoId": "s3egp9Y1DTU",
+          "timestamps": [
+            { "seconds": 0, "label": "처음부터" }
+          ]
+        }
+      ]
+    }
+  ]
+}
