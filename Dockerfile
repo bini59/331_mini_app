@@ -22,6 +22,7 @@ RUN mkdir -p /data && chown -R node:node /data /app
 COPY --from=builder --chown=node:node /app/package.json ./package.json
 COPY --from=builder --chown=node:node /app/node_modules ./node_modules
 COPY --from=builder --chown=node:node /app/dist ./dist
+COPY --chown=node:node apps ./apps
 
 USER node
 EXPOSE 3000

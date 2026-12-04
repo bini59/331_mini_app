@@ -1,0 +1,7 @@
+{
+  "name": "hello",
+  "title": "Hello Mini App",
+  "description": "app.bini59.dev 배포 및 동작 확인용 샘플 미니앱입니다.",
+  "icon": "👋",
+  "visibility": "public"
+}

@@ -1,0 +1,54 @@
+<!doctype html>
+<html lang="ko">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Hello Mini App — app.bini59.dev</title>
+    <link rel="stylesheet" href="/apps/hello/style.css" />
+  </head>
+  <body>
+    <main class="container">
+      <a class="back-link" href="/apps">← 앱 허브로 돌아가기</a>
+      <section class="panel">
+        <h1>👋 Hello Mini App</h1>
+        <p class="lead">
+          <code>app.bini59.dev</code> 미니앱 플랫폼이 정상적으로 동작하고 있습니다.
+        </p>
+        <div class="counter">
+          <button id="inc-btn" type="button">클릭: <span id="count">0</span></button>
+          <button id="reset-btn" class="secondary" type="button">초기화</button>
+        </div>
+        <p class="meta">현재 경로: <span id="current-path"></span></p>
+      </section>
+    </main>
+    <script>
+      const STORAGE_KEY = "app:hello:count";
+      const countEl = document.getElementById("count");
+      const pathEl = document.getElementById("current-path");
+      const incBtn = document.getElementById("inc-btn");
+      const resetBtn = document.getElementById("reset-btn");
+
+      let count = Number(localStorage.getItem(STORAGE_KEY) || "0");
+      if (!Number.isFinite(count)) count = 0;
+
+      function render() {
+        countEl.textContent = String(count);
+        pathEl.textContent = window.location.pathname;
+      }
+
+      incBtn.addEventListener("click", () => {
+        count += 1;
+        localStorage.setItem(STORAGE_KEY, String(count));
+        render();
+      });
+
+      resetBtn.addEventListener("click", () => {
+        count = 0;
+        localStorage.setItem(STORAGE_KEY, "0");
+        render();
+      });
+
+      render();
+    </script>
+  </body>
+</html>
