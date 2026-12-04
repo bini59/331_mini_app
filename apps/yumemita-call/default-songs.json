@@ -326,6 +326,34 @@
       ]
     },
     {
+      "id": "myu-tantomyu-tanto",
+      "tier": "A",
+      "titleJa": "みゅーたんとミュータント",
+      "titleKo": "뮤탄트 뮤턴트",
+      "slug": "myu-tantomyu-tanto",
+      "callSummary": "一、二、三、四、五 / みゅーたいぷ 登・場 Yeah! / Hai!×4 / みゅーたいぷ でしょ! / See u Again!",
+      "memo": "카운트(一、二、三、四、五)와 'みゅーたいぷ 登・場 Yeah!', 'Hai!×4', 'みゅーたいぷ でしょ!', 'See u Again!' 구호가 핵심입니다.",
+      "videos": []
+    },
+    {
+      "id": "facethenext",
+      "tier": "A",
+      "titleJa": "Face The Next",
+      "titleKo": "페이스 더 넥스트",
+      "slug": "FaceTheNext",
+      "callSummary": "TV애니 #7 삽입곡 / 포인트 가사·합창 (操られるな 踊らされるな / 上辺だけの声に / もう一人じゃないって)",
+      "memo": "TV애니 #7 삽입곡. 포인트 가사 구간(操られるな 踊らされるな, 上辺だけの声に, もう一人じゃないって)을 함께 합창합니다.",
+      "videos": [
+        {
+          "label": "TV애니 #7 삽입곡",
+          "videoId": "vuMUMWARZ4g",
+          "timestamps": [
+            { "seconds": 0, "label": "처음부터" }
+          ]
+        }
+      ]
+    },
+    {
       "id": "empty-puppet",
       "tier": "B",
       "titleJa": "エンプティパペット",
@@ -474,6 +502,122 @@
           ]
         }
       ]
+    },
+    {
+      "id": "youknowtheoverture",
+      "tier": "C",
+      "titleJa": "千石ユノ「YoU kNOw the overture (feat. ななひら)」",
+      "titleKo": "",
+      "slug": "YoUkNOwtheoverture",
+      "callSummary": "유노 자작곡 / 2번 사비 you know!×7 / 아웃트로 hey!×6",
+      "memo": "센고쿠 유노 자작곡. 2번 사비의 'you know!×7'과 아웃트로의 'hey!×6' 호응이 포인트입니다.",
+      "videos": []
+    },
+    {
+      "id": "yawayawanerdtyofrequency",
+      "tier": "C",
+      "titleJa": "やわやわNERD 超FreQuency",
+      "titleKo": "",
+      "slug": "yawayawaNERDtyoFreQuency",
+      "callSummary": "busy busy / spin it spin it / NERD wonderful! / (say wow!) / Hi!×4 / Oh〜",
+      "memo": "영어 추임새(busy busy, spin it spin it, NERD wonderful!)와 (say wow!), Hi!×4, Oh〜 구호를 리듬에 맞춰 외칩니다.",
+      "videos": []
+    },
+    {
+      "id": "ichibannohikari",
+      "tier": "C",
+      "titleJa": "一番のひかり",
+      "titleKo": "가장 밝은 빛",
+      "slug": "ichibannohikari",
+      "callSummary": "TV애니 #8 삽입곡 / 멤버 컬러 위주",
+      "memo": "TV애니 #8 삽입곡. 멤버 파트에 맞춰 펜라이트 컬러를 전환하며 감상합니다.",
+      "videos": []
+    },
+    {
+      "id": "utyuunofushigi",
+      "tier": "C",
+      "titleJa": "うちゅうのふしぎ",
+      "titleKo": "우주의 신비",
+      "slug": "utyuunofushigi",
+      "callSummary": "TV애니 ED / 리듬 맞춰 la 콜, どうして",
+      "memo": "TV애니메이션 엔딩 테마. 리듬에 맞춰 'la' 콜과 'どうして' 포인트를 넣어줍니다.",
+      "videos": []
+    },
+    {
+      "id": "yumehatrueend",
+      "tier": "C",
+      "titleJa": "夢はトゥルーエンド！",
+      "titleKo": "꿈은 트루 엔드!",
+      "slug": "yumehatrueend",
+      "callSummary": "TV애니 #11 삽입곡 / 클랩(👏) 위주 + 멤버 컬러",
+      "memo": "TV애니 #11 삽입곡. 박자에 맞춘 클랩(👏)과 멤버 컬러 펜라이트 전환을 중심으로 즐깁니다.",
+      "videos": [
+        {
+          "label": "MV",
+          "videoId": "3m6JMKsF2x8",
+          "timestamps": [
+            { "seconds": 0, "label": "처음부터" }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "inmywords",
+      "tier": "C",
+      "titleJa": "in my words",
+      "titleKo": "",
+      "slug": "inmywords",
+      "callSummary": "TV애니 #13 삽입곡 / Oi!×16, ぼくらの",
+      "memo": "TV애니 #13 삽입곡. Oi!×16 구호와 'ぼくらの' 포인트 호응이 핵심입니다.",
+      "videos": [
+        {
+          "label": "TV애니 #13 삽입곡",
+          "videoId": "keIRgf-YfSI",
+          "timestamps": [
+            { "seconds": 0, "label": "처음부터" }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "nikoichimirai",
+      "tier": "C",
+      "titleJa": "にこいちミライ",
+      "titleKo": "니코이치 미라이",
+      "slug": "nikoichimirai",
+      "callSummary": "뱅가드 미니애니 주제가 / 클랩 다수(👏×8) / (えいえいおー!) / いぇーー! / Foo!!",
+      "memo": "뱅가드 미니애니 주제가. 경쾌한 클랩(👏×8)과 '(えいえいおー!)', 'いぇーー!', 'Foo!!' 추임새로 호응합니다.",
+      "videos": []
+    },
+    {
+      "id": "telepathy",
+      "tier": "C",
+      "titleJa": "テレパシー",
+      "titleKo": "텔레파시",
+      "slug": "telepathy",
+      "hasCall": false,
+      "callSummary": "고유 콜 없음 — 감상/펜라이트 위주",
+      "memo": "노노카 모티프 곡. 고유 콜 없이 곡의 분위기와 펜라이트 연출 위주로 감상합니다.",
+      "videos": [
+        {
+          "label": "MV",
+          "videoId": "GN_0T7cClGM",
+          "timestamps": [
+            { "seconds": 0, "label": "처음부터" }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "ainomugen",
+      "tier": "C",
+      "titleJa": "アイの夢限",
+      "titleKo": "아이의 몽한",
+      "slug": "ainomugen",
+      "hasCall": false,
+      "callSummary": "고유 콜 없음 — 감상/펜라이트 위주",
+      "memo": "1st 앨범 수록곡. 고유 콜이 없어 감상과 펜라이트 위주로 즐기는 곡입니다.",
+      "videos": []
     }
   ]
 }

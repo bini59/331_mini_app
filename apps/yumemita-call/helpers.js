@@ -1,4 +1,10 @@
-export const TIERS = ["S", "A", "B"];
+export const TIERS = ["S", "A", "B", "C"];
+
+export const NO_CALL_DEFAULT_MESSAGE = "고유 콜 없음 — 감상/펜라이트 위주";
+
+export function hasSongCall(song) {
+  return song?.hasCall !== false;
+}
 
 export const TIER_META = {
   S: {
@@ -18,6 +24,12 @@ export const TIER_META = {
     shortLabel: "B 알아두면 좋음",
     badgeLabel: "B · 알아두면 좋음",
     description: "포인트 콜·클랩·펜라이트 컬러 위주로 즐기는 곡",
+  },
+  C: {
+    code: "C",
+    shortLabel: "C 기타 / 추가",
+    badgeLabel: "C · 기타 / 추가 곡",
+    description: "추가 오리지널 곡·솔로/수록곡·감상 위주 곡",
   },
 };
 
@@ -185,6 +197,7 @@ export function filterSongs(songs, { tier = "ALL", query = "" } = {}) {
       song.callSummary ?? "",
       song.memo ?? "",
       song.slug ?? "",
+      hasSongCall(song) ? "" : `콜 없음 ${NO_CALL_DEFAULT_MESSAGE}`,
     ]
       .join(" ")
       .toLowerCase();
@@ -196,11 +209,9 @@ export function computeProgress(songs, learnedIds) {
   const list = Array.isArray(songs) ? songs : [];
   const learnedSet = learnedIds instanceof Set ? learnedIds : new Set(Array.isArray(learnedIds) ? learnedIds : []);
 
-  const byTier = {
-    S: { total: 0, learned: 0, percent: 0 },
-    A: { total: 0, learned: 0, percent: 0 },
-    B: { total: 0, learned: 0, percent: 0 },
-  };
+  const byTier = Object.fromEntries(
+    TIERS.map((tier) => [tier, { total: 0, learned: 0, percent: 0 }]),
+  );
 
   let total = 0;
   let learned = 0;
@@ -230,12 +241,12 @@ export function computeProgress(songs, learnedIds) {
 
 export function normalizeSongsOrder(songs) {
   const list = Array.isArray(songs) ? songs : [];
-  const buckets = { S: [], A: [], B: [] };
+  const buckets = { S: [], A: [], B: [], C: [] };
   for (const song of list) {
-    const tier = TIERS.includes(song?.tier) ? song.tier : "B";
+    const tier = TIERS.includes(song?.tier) ? song.tier : "C";
     buckets[tier].push({ ...song, tier });
   }
-  return [...buckets.S, ...buckets.A, ...buckets.B];
+  return [...buckets.S, ...buckets.A, ...buckets.B, ...buckets.C];
 }
 
 export function moveSongInTier(songs, songId, direction) {
@@ -372,13 +383,14 @@ export function normalizeGuideData(raw, fallback) {
     }
     usedIds.add(id);
 
-    const tier = TIERS.includes(item.tier) ? item.tier : "B";
+    const tier = TIERS.includes(item.tier) ? item.tier : "C";
     songs.push({
       id,
       tier,
       titleJa,
       titleKo: typeof item.titleKo === "string" ? item.titleKo.trim() : "",
       slug: typeof item.slug === "string" ? item.slug.trim() : "",
+      hasCall: item.hasCall !== false,
       callSummary: typeof item.callSummary === "string" ? item.callSummary.trim() : "",
       memo: typeof item.memo === "string" ? item.memo.trim() : "",
       videos: sanitizeVideos(item.videos),
