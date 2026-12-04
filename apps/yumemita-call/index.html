@@ -1,0 +1,142 @@
+<!doctype html>
+<html lang="ko">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>유메미타 입문자 콜 가이드 — app.bini59.dev</title>
+    <link rel="stylesheet" href="./style.css" />
+  </head>
+  <body>
+    <div class="page">
+      <nav class="topbar" aria-label="상단 탐색">
+        <a class="back-link" href="/apps">← 앱 허브로 돌아가기</a>
+        <div class="topbar-actions">
+          <span id="sync-status" class="status-pill" aria-live="polite">불러오는 중...</span>
+          <button
+            id="edit-mode-btn"
+            class="btn btn-secondary"
+            type="button"
+            aria-pressed="false"
+          >
+            편집 모드
+          </button>
+        </div>
+      </nav>
+
+      <header class="hero card">
+        <div class="hero-header">
+          <span class="hero-eyebrow">夢限大みゅーたいぷ · LIVE CALL GUIDE</span>
+          <h1>🎤 유메미타 입문자 콜 가이드</h1>
+          <p class="hero-desc">
+            라이브 전 중요도(S → A → B → C) 순서대로 핵심 콜을 익히고, 실전 유튜브 영상 구간 점프로 바로 연습하세요.
+          </p>
+        </div>
+
+        <section class="members-section" aria-label="멤버별 펜라이트 컬러">
+          <h2 class="section-label">멤버별 펜라이트 컬러</h2>
+          <div id="members-bar" class="members-grid"></div>
+        </section>
+      </header>
+
+      <section id="common-video-section" class="card common-video-card" aria-label="공통 필수 영상">
+        <div class="common-video-header">
+          <div>
+            <span class="common-badge">공통 필수 영상</span>
+            <h2 id="common-video-title" class="common-video-title">
+              센고쿠 유노(千石ユノ) 실사 콜·안무 연습 영상
+            </h2>
+            <p id="common-video-desc" class="common-video-desc"></p>
+          </div>
+          <button
+            id="common-video-toggle"
+            class="btn btn-secondary"
+            type="button"
+            aria-expanded="false"
+            aria-controls="common-video-body"
+          >
+            영상 펼치기 ▾
+          </button>
+        </div>
+        <div id="common-video-body" class="common-video-body" hidden></div>
+      </section>
+
+      <section id="progress-section" class="card progress-card" aria-label="학습 진도">
+        <div class="progress-top">
+          <div>
+            <h2 class="section-label">내 콜 익힘 진도</h2>
+            <p id="progress-summary" class="progress-summary">0 / 0곡 (0%)</p>
+          </div>
+          <button id="reset-progress-btn" class="btn btn-ghost btn-sm" type="button">
+            진도 초기화
+          </button>
+        </div>
+        <div class="progress-track" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">
+          <div id="progress-fill" class="progress-fill"></div>
+        </div>
+        <div id="tier-progress-grid" class="tier-progress-grid"></div>
+      </section>
+
+      <section id="controls-section" class="controls-bar" aria-label="필터 및 검색">
+        <div id="tier-tabs" class="tier-tabs" role="tablist" aria-label="중요도 티어 필터">
+          <button type="button" class="tier-tab active" data-tier="ALL" role="tab" aria-selected="true">
+            전체
+          </button>
+          <button type="button" class="tier-tab" data-tier="S" role="tab" aria-selected="false">
+            S 필수
+          </button>
+          <button type="button" class="tier-tab" data-tier="A" role="tab" aria-selected="false">
+            A 자주 나옴
+          </button>
+          <button type="button" class="tier-tab" data-tier="B" role="tab" aria-selected="false">
+            B 알아두면 좋음
+          </button>
+          <button type="button" class="tier-tab" data-tier="C" role="tab" aria-selected="false">
+            C 기타 / 추가 곡
+          </button>
+        </div>
+        <div class="search-box">
+          <input
+            id="search-input"
+            type="search"
+            placeholder="곡명(일문/한글) 또는 콜 키워드 검색 (예: Oi!, Fire, 노노짱)"
+            aria-label="곡명 또는 콜 키워드 검색"
+          />
+          <button id="clear-search-btn" class="btn btn-ghost btn-sm" type="button" hidden>
+            지우기
+          </button>
+        </div>
+      </section>
+
+      <section id="edit-toolbar" class="card edit-toolbar" hidden aria-label="가이드 편집 도구">
+        <div class="edit-toolbar-row">
+          <div class="edit-toolbar-info">
+            <strong>편집 모드 활성화됨</strong>
+            <span>곡 추가·수정·순서 변경 시 서버 KV(<code>/api/apps/yumemita-call/kv/guide</code>)에 즉시 저장됩니다.</span>
+          </div>
+          <div class="edit-toolbar-actions">
+            <button id="add-song-btn" class="btn btn-primary" type="button">+ 새 곡 추가</button>
+            <button id="reset-guide-btn" class="btn btn-danger-outline" type="button">
+              기본값으로 초기화
+            </button>
+          </div>
+        </div>
+        <div id="new-song-form-slot"></div>
+      </section>
+
+      <main id="song-list" class="song-list" aria-live="polite"></main>
+
+      <footer class="footer">
+        <p>
+          전체 일본어 가사·상세 콜표는 각 곡 카드의
+          <a href="https://yumemita-cheers.com" target="_blank" rel="noopener noreferrer">yumemita-cheers.com</a>
+          원문 바로가기를 이용해 주세요.
+        </p>
+        <p class="footer-note">
+          익힌 곡 체크는 현재 브라우저(<code>localStorage</code>)에, 가이드 목록 편집 내용은 플랫폼 공유 저장소(KV)에 저장됩니다.
+        </p>
+      </footer>
+    </div>
+
+    <script type="module" src="./app.js"></script>
+  </body>
+</html>
