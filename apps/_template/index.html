@@ -1,0 +1,47 @@
+<!doctype html>
+<html lang="ko">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>My Mini App — app.bini59.dev</title>
+    <style>
+      :root {
+        color-scheme: light dark;
+      }
+      body {
+        margin: 0;
+        font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Noto Sans KR", sans-serif;
+        line-height: 1.5;
+      }
+      main {
+        max-width: 720px;
+        margin: 0 auto;
+        padding: 40px 20px;
+      }
+      .back {
+        display: inline-block;
+        margin-bottom: 24px;
+        color: #4f46e5;
+        text-decoration: none;
+        font-weight: 600;
+      }
+      .back:hover {
+        text-decoration: underline;
+      }
+    </style>
+  </head>
+  <body>
+    <main>
+      <a class="back" href="/apps">← 모든 앱 보기</a>
+      <h1>🧩 My Mini App</h1>
+      <p>
+        이 디렉터리를 <code>apps/&lt;name&gt;/</code>으로 복사하고
+        <code>manifest.json</code>을 수정해 새 미니앱을 시작하세요.
+      </p>
+      <ul>
+        <li>정적 에셋 경로는 상대 경로(<code>./...</code>)를 사용합니다.</li>
+        <li><code>localStorage</code> 키는 <code>app:&lt;name&gt;:</code> 접두사를 사용합니다.</li>
+      </ul>
+    </main>
+  </body>
+</html>

@@ -1,0 +1,7 @@
+{
+  "name": "my-app",
+  "title": "My Mini App",
+  "description": "새 미니앱을 만들기 위한 기본 템플릿입니다.",
+  "icon": "🧩",
+  "visibility": "public"
+}
