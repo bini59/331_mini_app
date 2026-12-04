@@ -1,0 +1,930 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<!-- Google Analytics (pepero-tree, G-JVGYB25B25). ?auto(테스트 봇)일 땐 안 보냄 -->
+<script>
+  window.dataLayer = window.dataLayer || [];
+  function gtag(){dataLayer.push(arguments);}
+  if (!/[?&]auto\b/.test(location.search)) {
+    var gs = document.createElement('script'); gs.async = true;
+    gs.src = 'https://www.googletagmanager.com/gtag/js?id=G-JVGYB25B25';
+    document.head.appendChild(gs);
+    gtag('js', new Date());
+    gtag('config', 'G-JVGYB25B25');
+  }
+  function track(name, params){ try { gtag('event', name, params || {}); } catch (e) {} }
+</script>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover,user-scalable=no">
+<title>빼빼로 트리 쌓기</title>
+<meta name="description" content="빼빼로 상자 뜯어서 타이밍 맞춰 트리 높이 쌓기. 삐져나간 건 잘려요.">
+<meta property="og:type" content="website">
+<meta property="og:title" content="빼빼로 트리 쌓기">
+<meta property="og:description" content="타이밍 맞춰 누르면 빼빼로가 쌓여요. 삐져나가면 잘림. 몇 단까지 쌓을 수 있음?">
+<meta property="og:image" content="https://app.bini59.dev/apps/pepero-tree/og.png">
+<meta property="og:url" content="https://app.bini59.dev/apps/pepero-tree/">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="theme-color" content="#0d1424">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Jua&family=Dancing+Script:wght@700&display=swap" rel="stylesheet">
+<style>
+  :root{ --biscuit:#e9bd7f; --biscuit-d:#c98f4f; --choc:#4a2312; --almond:#e3b47d; }
+  *{box-sizing:border-box;margin:0;padding:0;-webkit-tap-highlight-color:transparent}
+  html,body{min-height:100%;overflow-x:hidden;overflow-y:auto;-webkit-overflow-scrolling:touch;background:#0d1424;font-family:'Jua',system-ui,sans-serif;color:#fff;user-select:none;-webkit-user-select:none;touch-action:manipulation}
+  body{background:
+      radial-gradient(1200px 700px at 50% 110%, #3a1220 0%, transparent 60%),
+      radial-gradient(900px 600px at 50% -10%, #1d2b52 0%, transparent 60%), #0d1424}
+  #snow{position:fixed;inset:0;pointer-events:none;z-index:1}
+  #wrap{position:relative;width:100%;overflow:hidden}
+  #stage{position:absolute;left:50%;top:0;width:400px;height:830px;transform-origin:50% 0;z-index:2}
+  #world{position:absolute;inset:0;transform-origin:200px 672px;transition:transform .45s cubic-bezier(.3,.1,.3,1)}
+  #world.slow{transition:transform 1.2s cubic-bezier(.4,0,.2,1)}
+  .glow{position:absolute;left:50%;top:300px;width:440px;height:440px;margin-left:-220px;border-radius:50%;
+        background:radial-gradient(circle, rgba(255,214,120,.16), transparent 65%);opacity:0;transition:opacity 2s;pointer-events:none}
+  .glow.on{opacity:1}
+  .title{position:absolute;top:24px;width:100%;text-align:center;pointer-events:none;z-index:4;
+         font-family:'Dancing Script',cursive;font-size:42px;color:#ffd77a;text-shadow:0 0 18px rgba(255,200,90,.55)}
+  .score{position:absolute;top:84px;width:100%;text-align:center;pointer-events:none;z-index:4;opacity:0;transition:opacity .4s}
+  .score.on{opacity:1}
+  .score b{font-size:46px;font-weight:normal;color:#fff;text-shadow:0 3px 0 rgba(0,0,0,.3)}
+  .score span{display:block;font-size:14px;color:#f3c9c9;margin-top:-4px}
+  #tree,#deco{position:absolute;inset:0}
+  #garland{position:absolute;left:0;top:0;width:400px;height:830px;overflow:visible;pointer-events:none}
+  #garland path{fill:none;stroke:#f3d27a;stroke-width:1.6;opacity:.9}
+
+  .stick{position:absolute;left:0;top:0;height:12px;border-radius:6px;
+         background:linear-gradient(90deg,var(--biscuit) 0 21%, var(--choc) 23% 100%);
+         box-shadow:inset 0 2px 0 rgba(255,255,255,.22), inset 0 -2px 0 rgba(0,0,0,.25), 0 2px 4px rgba(0,0,0,.35)}
+  .stick.flip{background:linear-gradient(270deg,var(--biscuit) 0 21%, var(--choc) 23% 100%)}
+  .stick.almond{height:13px;background:linear-gradient(90deg,var(--biscuit) 0 20%, #5a2c15 22% 100%)}
+  .stick.almond.flip{background:linear-gradient(270deg,var(--biscuit) 0 20%, #5a2c15 22% 100%)}
+  .stick.almond::after{content:"";position:absolute;top:1px;bottom:1px;left:22%;right:3px;border-radius:5px;
+         background:
+          radial-gradient(circle at 30% 35%, var(--almond) 0 1.6px, transparent 2.1px) 0 0/9px 10px,
+          radial-gradient(circle at 70% 70%, #f0cc9a 0 1.3px, transparent 1.8px) 4px 0/11px 10px,
+          radial-gradient(circle at 50% 50%, #c8925a 0 1.1px, transparent 1.6px) 2px 3px/7px 10px}
+  .stick.almond.flip::after{left:3px;right:22%}
+  .stick.cut{background:var(--choc);border-radius:2px 6px 6px 2px}
+  .stick.almond.cut{background:#5a2c15}
+  .stick.almond.cut::after{left:2px;right:2px}
+  .stick.trunk{background:linear-gradient(90deg,var(--biscuit-d),var(--biscuit) 40%,var(--biscuit-d));height:11px}
+  .stick.moving{box-shadow:inset 0 2px 0 rgba(255,255,255,.22), inset 0 -2px 0 rgba(0,0,0,.25), 0 0 12px rgba(255,220,140,.55)}
+
+  /* boxes */
+  .box{position:absolute;top:600px;width:140px;height:118px;cursor:pointer;transform-origin:50% 0;z-index:3}
+  .box.left{left:40px}.box.right{left:220px}
+  .box .peek{position:absolute;left:18px;right:18px;top:-6px;height:40px;overflow:hidden;opacity:0;transition:opacity .3s .2s}
+  .box.open .peek{opacity:1}
+  .box.used .peek{opacity:0}
+  .box .peek i{position:absolute;bottom:0;width:9px;height:60px;border-radius:5px;background:var(--choc)}
+  .box.almondbox .peek i{background:#5a2c15}
+  .box .body{position:absolute;inset:0;border-radius:6px 6px 10px 10px;overflow:hidden;
+         clip-path:polygon(0 18px,8px 26px,17px 18px,26px 26px,35px 18px,44px 26px,53px 18px,62px 26px,70px 18px,79px 26px,88px 18px,97px 26px,106px 18px,115px 26px,124px 18px,132px 26px,140px 18px,140px 100%,0 100%);
+         box-shadow:inset 0 -10px 0 rgba(0,0,0,.18)}
+  .box .flap{position:absolute;left:0;top:0;width:140px;height:27px;border-radius:6px 6px 0 0;transform-origin:20% 100%;
+         clip-path:polygon(0 0,140px 0,140px 18px,132px 26px,124px 18px,115px 26px,106px 18px,97px 26px,88px 18px,79px 26px,70px 18px,62px 26px,53px 18px,44px 26px,35px 18px,26px 26px,17px 18px,8px 26px,0 18px)}
+  .redbox .body,.redbox .flap{background:linear-gradient(160deg,#ef2a35,#c4121d 60%,#a20d17)}
+  .almondbox .body,.almondbox .flap{background:linear-gradient(160deg,#2f9a4a,#16753a 60%,#0e5a2b)}
+  .box .label{position:absolute;left:0;right:0;top:34px;text-align:center}
+  .box .brand{font-size:32px;line-height:1;color:#fff;font-style:italic;letter-spacing:-1px;text-shadow:2px 2px 0 rgba(0,0,0,.2)}
+  .box .kind{display:inline-block;margin-top:5px;font-size:12px;padding:2px 9px;border-radius:20px;letter-spacing:1px;background:#fff}
+  .redbox .kind{color:#c4121d}
+  .almondbox .kind{color:#16753a}
+  .box .deco{position:absolute;bottom:12px;left:18px;right:18px;height:10px;border-radius:5px;
+         background:linear-gradient(90deg,var(--biscuit) 0 22%,var(--choc) 24%);opacity:.9;transform:rotate(-4deg)}
+  .almondbox .deco{height:12px;background:
+         radial-gradient(circle at 50% 50%, var(--almond) 0 1.5px, transparent 2px) 26px 1px/8px 10px no-repeat,
+         radial-gradient(circle at 50% 50%, var(--almond) 0 1.5px, transparent 2px) 50px 2px/8px 10px no-repeat,
+         radial-gradient(circle at 50% 50%, var(--almond) 0 1.5px, transparent 2px) 74px 0/8px 10px no-repeat,
+         linear-gradient(90deg,var(--biscuit) 0 22%,#5a2c15 24%)}
+  .box.wiggle{animation:wig 1.4s ease-in-out infinite}
+  .box.right.wiggle{animation-delay:.2s}
+  @keyframes wig{0%,70%,100%{transform:rotate(0)}76%{transform:rotate(-4deg)}82%{transform:rotate(4deg)}88%{transform:rotate(-2deg)}}
+  .bow{position:absolute;left:50%;top:6px;width:40px;margin-left:-20px;opacity:0;transform:scale(0);transition:.5s cubic-bezier(.2,1.6,.4,1)}
+  .box.pot .bow{opacity:1;transform:scale(1)}
+
+  .hint{position:absolute;top:540px;width:100%;text-align:center;font-size:17px;color:#ffe9b0;
+        animation:blink 1.2s ease-in-out infinite;pointer-events:none;z-index:4}
+  .hint.game{top:150px}
+  @keyframes blink{50%{opacity:.35}}
+  .pop{position:absolute;font-size:20px;color:#ffd77a;text-shadow:0 0 10px rgba(255,200,90,.8);pointer-events:none;white-space:nowrap;transform:translateX(-50%)}
+
+  .shard{position:absolute;left:0;top:0;width:15px;height:15px;clip-path:polygon(0 0,100% 0,50% 100%);transform-origin:50% 0}
+  .shard.r{background:linear-gradient(180deg,#f2343e,#b20f19)}
+  .shard.g{background:linear-gradient(180deg,#34a852,#0f5f2d)}
+
+  .bulb{position:absolute;width:7px;height:7px;margin:-3.5px 0 0 -3.5px;border-radius:50%;animation:tw 1.6s ease-in-out infinite;opacity:0}
+  @keyframes tw{0%,100%{opacity:1;transform:scale(1)}50%{opacity:.35;transform:scale(.7)}}
+
+  .orn{position:absolute;left:0;top:0;width:30px;height:30px;margin:-4px 0 0 -15px;transform-origin:50% 0;pointer-events:none}
+  .orn svg{width:100%;height:100%;overflow:visible;filter:drop-shadow(0 2px 2px rgba(0,0,0,.35))}
+  .orn.swing{animation:swing 2.6s ease-in-out infinite}
+  @keyframes swing{0%,100%{transform:rotate(-7deg)}50%{transform:rotate(7deg)}}
+
+  .star{position:absolute;left:200px;top:140px;width:60px;height:60px;margin:-30px 0 0 -30px;opacity:0;transform:scale(0)}
+  .star svg{width:100%;height:100%;filter:drop-shadow(0 0 10px rgba(255,210,90,.9))}
+  .star.on{animation:starIn .9s cubic-bezier(.2,1.6,.4,1) forwards}
+  .star.on svg{animation:spin 8s linear infinite .9s}
+  @keyframes starIn{to{opacity:1;transform:scale(1)}}
+  @keyframes spin{to{transform:rotate(360deg)}}
+
+  .end{position:absolute;top:690px;left:0;right:0;text-align:center;opacity:0;pointer-events:none;transition:opacity .8s;z-index:5}
+  .end.on{opacity:1;pointer-events:auto}
+  .end .res{font-size:22px;color:#fff;text-shadow:0 2px 10px rgba(0,0,0,.4)}
+  .end .res b{font-weight:normal;color:#ffd77a}
+  .end .cnt{font-size:13px;color:#f3c9c9;margin-top:4px}
+  .end .btns{margin-top:10px;display:flex;gap:8px;justify-content:center}
+  .end button{font-family:inherit;font-size:15px;border:0;border-radius:24px;padding:9px 15px;cursor:pointer}
+  .end .add{background:#fff;color:#c4121d;box-shadow:0 4px 0 #bbb}
+  .end .again{background:#1f8a43;color:#fff;box-shadow:0 4px 0 #0e5a2b}
+  .end .save{background:#ffcf3f;color:#4a2312;box-shadow:0 4px 0 #b08a14}
+  .end .xbtn{background:#000;color:#fff;box-shadow:0 4px 0 #444;border:1px solid #333}
+  .end .link{background:#e8202b;color:#fff;box-shadow:0 4px 0 #9c0e16}
+  .end button:active{transform:translateY(3px);box-shadow:none}
+  .tip{position:absolute;top:668px;width:100%;text-align:center;font-size:13px;color:#ffe9b0;opacity:0;transition:opacity .8s;pointer-events:none;z-index:5}
+  .tip.on{opacity:.8}
+  .modal{position:fixed;inset:0;z-index:8;background:rgba(5,8,18,.86);display:none;flex-direction:column;align-items:center;justify-content:center;gap:14px;padding:20px}
+  .modal.on{display:flex}
+  .modal img{max-width:min(92vw,460px);max-height:68vh;border-radius:14px;box-shadow:0 10px 40px rgba(0,0,0,.6)}
+  .modal .mtip{font-size:14px;color:#ffe9b0;opacity:.85}
+  .modal .mbtns{display:flex;gap:8px}
+  .modal a,.modal button{font-family:'Jua',sans-serif;font-size:15px;border:0;border-radius:24px;padding:10px 16px;cursor:pointer;text-decoration:none}
+  .modal .dl{background:#ffcf3f;color:#4a2312}
+  .modal .mx{background:#000;color:#fff;border:1px solid #444}
+  .modal .close{background:#333;color:#fff}
+  .toast{position:fixed;left:50%;bottom:40px;transform:translateX(-50%) translateY(20px);background:rgba(255,255,255,.95);
+        color:#222;padding:10px 18px;border-radius:20px;font-size:15px;opacity:0;transition:.3s;z-index:9;pointer-events:none}
+  .toast.on{opacity:1;transform:translateX(-50%)}
+  .crumb{position:absolute;width:4px;height:4px;border-radius:1px;background:var(--choc);pointer-events:none}
+  .rankbtn{position:absolute;top:4px;right:10px;z-index:6;font-family:'Jua',sans-serif;font-size:14px;border:0;border-radius:18px;padding:7px 12px;cursor:pointer;
+           background:rgba(255,255,255,.12);color:#ffe9b0;border:1px solid rgba(255,233,176,.35)}
+  .end .rank{background:#ffd77a;color:#4a2312;box-shadow:0 4px 0 #b08a14}
+  .lb{position:fixed;inset:0;z-index:8;background:rgba(5,8,18,.86);display:none;align-items:center;justify-content:center;padding:16px}
+  .lb.on{display:flex}
+  .lb .panel{width:min(94vw,400px);max-height:86vh;display:flex;flex-direction:column;background:linear-gradient(180deg,#1b2747,#141b30);
+           border:1px solid rgba(255,215,122,.3);border-radius:18px;padding:18px 16px 14px;box-shadow:0 10px 40px rgba(0,0,0,.6)}
+  .lb h2{font-weight:normal;font-size:22px;color:#ffd77a;text-align:center}
+  .lb .sub{text-align:center;font-size:13px;color:#c9cfe6;margin-top:2px}
+  .lb .mine{margin-top:12px;background:rgba(255,255,255,.07);border-radius:12px;padding:10px;display:none}
+  .lb .mine.on{display:block}
+  .lb .mine .t{font-size:15px;color:#fff;margin-bottom:8px;text-align:center}
+  .lb .mine .row{display:flex;gap:8px}
+  .lb input{flex:1;min-width:0;font-family:'Jua',sans-serif;font-size:16px;border:0;border-radius:10px;padding:9px 12px;background:#fff;color:#222;outline:none}
+  .lb .mine button,.lb .lclose{font-family:'Jua',sans-serif;font-size:15px;border:0;border-radius:10px;padding:9px 14px;cursor:pointer;background:#e8202b;color:#fff}
+  .lb .msg{font-size:13px;color:#ffb3b3;text-align:center;margin-top:6px;min-height:0}
+  .lb ol{list-style:none;margin-top:12px;overflow-y:auto;-webkit-overflow-scrolling:touch;overscroll-behavior:contain;flex:1;min-height:120px}
+  .lb li{display:flex;align-items:center;gap:10px;padding:8px 6px;border-bottom:1px solid rgba(255,255,255,.07);font-size:16px}
+  .lb li .n{width:30px;text-align:center;color:#c9cfe6}
+  .lb li:nth-child(1) .n{color:#ffd77a}.lb li:nth-child(2) .n{color:#dfe6f0}.lb li:nth-child(3) .n{color:#e0a46a}
+  .lb li .nm{flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .lb li .sc{color:#ffd77a}
+  .lb li.me{background:rgba(232,32,43,.22);border-radius:8px}
+  .lb .empty{text-align:center;color:#c9cfe6;padding:24px 0;font-size:14px}
+  .lb .lclose{margin-top:12px;background:#333}
+  .view{position:fixed;inset:0;z-index:7;display:none;flex-direction:column;align-items:center;justify-content:center;gap:12px;padding:18px}
+  .view.on{display:flex}
+  .view .vt{font-family:'Dancing Script',cursive;font-size:34px;color:#ffd77a;text-shadow:0 0 16px rgba(255,200,90,.5)}
+  .view img{max-width:min(90vw,440px);max-height:64vh;border-radius:16px;box-shadow:0 10px 40px rgba(0,0,0,.6)}
+  .view .vs{font-size:20px;color:#fff}
+  .view .vs b{font-weight:normal;color:#ffd77a}
+  .view .vb{display:flex;gap:8px}
+  .view a,.view button{font-family:'Jua',sans-serif;font-size:16px;border:0;border-radius:24px;padding:11px 18px;cursor:pointer;text-decoration:none}
+  .view .go{background:#e8202b;color:#fff;box-shadow:0 4px 0 #9c0e16}
+  .view .vr{background:#ffd77a;color:#4a2312;box-shadow:0 4px 0 #b08a14}
+</style>
+</head>
+<body>
+<canvas id="snow"></canvas>
+<div id="wrap"><div id="stage">
+  <div class="title">Merry Pepero-mas</div>
+  <button class="rankbtn" id="rankTop">랭킹</button>
+  <div class="score" id="score"><b id="lv">0단</b><span id="best"></span></div>
+  <div id="world">
+    <div class="glow" id="glow"></div>
+    <div id="tree"></div>
+    <svg id="garland"></svg>
+    <div id="deco"></div>
+    <div class="star" id="star"><svg viewBox="0 0 100 100"><defs><linearGradient id="sg" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#fff3b0"/><stop offset=".55" stop-color="#ffcc3d"/><stop offset="1" stop-color="#e59a12"/></linearGradient></defs><path d="M50 4l13.5 29.6 32.3 3.6-24 21.9 6.7 31.8L50 74.6 21.5 90.9l6.7-31.8-24-21.9 32.3-3.6z" fill="url(#sg)" stroke="#fff6cf" stroke-width="2.5" stroke-linejoin="round"/></svg></div>
+    <div class="box left redbox wiggle" id="boxR">
+      <div class="peek"><i style="left:6px"></i><i style="left:22px;height:54px"></i><i style="left:40px"></i><i style="left:58px;height:50px"></i><i style="left:76px"></i><i style="left:92px;height:56px"></i></div>
+      <div class="body"><div class="label"><div class="brand">빼빼로</div><div class="kind">ORIGINAL</div></div><div class="deco"></div></div>
+      <div class="flap"></div>
+    </div>
+    <div class="box right almondbox wiggle" id="boxA">
+      <div class="peek"><i style="left:6px"></i><i style="left:22px;height:54px"></i><i style="left:40px"></i><i style="left:58px;height:50px"></i><i style="left:76px"></i><i style="left:92px;height:56px"></i></div>
+      <div class="body"><div class="label"><div class="brand">빼빼로</div><div class="kind">ALMOND</div></div><div class="deco"></div></div>
+      <div class="flap"></div>
+    </div>
+  </div>
+  <div class="hint" id="hint">상자를 눌러서 뜯어주세요</div>
+  <div class="tip" id="tip">트리를 누르면 장식이 랜덤으로 달려요</div>
+  <div class="end" id="end">
+    <div class="res" id="res"></div>
+    <div class="cnt" id="cnt"></div>
+    <div class="btns"><button class="save" id="save">이미지 저장</button><button class="xbtn" id="xshare">X에 자랑하기</button><button class="link" id="share">링크 공유</button></div>
+    <div class="btns"><button class="add" id="add">장식 뽑기</button><button class="again" id="again">다시 쌓기</button><button class="rank" id="rankEnd">랭킹 등록</button></div>
+  </div>
+</div>
+</div>
+<div class="toast" id="toast"></div>
+<div class="view" id="view">
+  <img id="vimg" alt="빼빼로 트리">
+  <div class="vs" id="vs"></div>
+  <div class="vb"><a class="go" href="/apps/pepero-tree/">나도 쌓아보기</a><button class="vr" id="vrank">랭킹 보기</button></div>
+</div>
+<div class="lb" id="lb">
+  <div class="panel">
+    <h2>빼빼로 트리 랭킹</h2>
+    <div class="sub" id="lbSub">이름별 최고 기록</div>
+    <div class="mine" id="mine">
+      <div class="t" id="mineT"></div>
+      <div class="row"><input id="nick" maxlength="12" placeholder="닉네임 (12자)" autocomplete="nickname"><button id="submit">등록</button></div>
+      <div class="msg" id="lbMsg"></div>
+    </div>
+    <ol id="lbList"></ol>
+    <button class="lclose" id="lbClose">닫기</button>
+  </div>
+</div>
+<div class="modal" id="modal">
+  <img id="shot" alt="내 빼빼로 트리">
+  <div class="mtip">폰에서는 이미지를 길게 눌러서 저장해도 돼요</div>
+  <div class="mbtns"><a class="dl" id="dl" download="pepero-tree.png">다운로드</a><button class="mx" id="mx">X에 올리기</button><button class="close" id="mclose">닫기</button></div>
+</div>
+
+<script>
+const $ = id => document.getElementById(id);
+const stage = $('stage'), world = $('world'), tree = $('tree'), deco = $('deco'), garland = $('garland');
+const W = 400, H = 830;
+const scene = { sticks: [], bulbs: [], garlands: [], shards: [], orns: [] };
+let scale = 1;
+// 인앱 브라우저(카카오 등)는 innerHeight가 실제 보이는 높이보다 클 때가 있어서 visualViewport 기준.
+// 화면이 너무 낮으면 너무 작아지지 않게 하고 대신 스크롤되게.
+function fit(){
+  const vv = window.visualViewport;
+  const vw = Math.min(innerWidth, vv ? vv.width : innerWidth);
+  const vh = Math.min(innerHeight, vv ? vv.height : innerHeight, document.documentElement.clientHeight || innerHeight);
+  const byW = vw / W;
+  scale = Math.min(byW, Math.max(vh / H, byW * 0.78)) * 0.98;
+  const h = H * scale;
+  $('wrap').style.height = Math.max(h, vh) + 'px';
+  stage.style.top = Math.max(0, (vh - h) / 2) + 'px';
+  stage.style.transform = `translateX(-50%) scale(${scale})`;
+}
+addEventListener('resize', fit);
+if (window.visualViewport) visualViewport.addEventListener('resize', fit);
+fit();
+const rnd = (a, b) => a + Math.random() * (b - a);
+const pick = a => a[(Math.random() * a.length) | 0];
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+
+/* snow */
+const cv = $('snow'), cx = cv.getContext('2d'); const flakes = [];
+function sizeSnow(){ cv.width = innerWidth * devicePixelRatio; cv.height = innerHeight * devicePixelRatio; }
+addEventListener('resize', sizeSnow); sizeSnow();
+for (let i = 0; i < 110; i++) flakes.push({x: Math.random(), y: Math.random(), r: Math.random()*2.2+.6, v: Math.random()*.0009+.0004, w: Math.random()*6.28});
+(function snow(){
+  cx.clearRect(0,0,cv.width,cv.height);
+  for (const f of flakes){
+    f.y += f.v; f.w += .01; if (f.y > 1.02){ f.y = -.02; f.x = Math.random(); }
+    cx.beginPath(); cx.fillStyle = `rgba(255,255,255,${.35 + f.r/5})`;
+    cx.arc((f.x + Math.sin(f.w)*.01) * cv.width, f.y * cv.height, f.r * devicePixelRatio, 0, 6.29); cx.fill();
+  }
+  requestAnimationFrame(snow);
+})();
+
+/* 월드 카메라: transform = translate(0,ty) scale(s), origin (200,672) */
+const ORG = {x: 200, y: 672};
+let cam = {s: 1, ty: 0};
+function setCam(s, ty, slow){ cam = {s, ty}; world.classList.toggle('slow', !!slow); world.style.transform = `translate(0px,${ty}px) scale(${s})`; }
+function toWorld(px, py){ return [ORG.x + (px - ORG.x) / cam.s, ORG.y + (py - cam.ty - ORG.y) / cam.s]; }
+
+/* 게임 상수 */
+const BASE_Y = 540, STEP = 15, BASE_W = 280, RANGE = 165, PERFECT = 5, TAPER = 7;
+let gameToken = null, pending = null, myName = localStorage.getItem('app:pepero-tree:name') || '';
+const hOf = k => k === 'almond' ? 13 : k === 'trunk' ? 11 : 12;
+const ORIGIN = { R:{x:110, y:618}, A:{x:290, y:618} };
+let phase = 'intro', rows = [], cur = null, combo = 0, ornCount = 0, botMiss = 99;
+const AUTO = new URLSearchParams(location.search).has('auto');
+let best = +(localStorage.getItem('app:pepero-tree:best') || 0);
+
+function makeStick(kind, L, flip, extra = ''){
+  const d = document.createElement('div');
+  d.className = 'stick' + (kind === 'almond' ? ' almond' : '') + (kind === 'trunk' ? ' trunk' : '') + (flip ? ' flip' : '') + extra;
+  d.style.width = L + 'px';
+  tree.appendChild(d);
+  return d;
+}
+function place(el, x, y, w, h){ el.style.width = w + 'px'; el.style.transform = `translate(${x - w/2}px, ${y - h/2}px)`; }
+const tf = (x, y, L, r, h) => `translate(${x - L/2}px, ${y - h/2}px) rotate(${r}deg)`;
+
+function crumbs(x, y, colors){
+  for (let i = 0; i < 5; i++){
+    const c = document.createElement('div'); c.className = 'crumb';
+    c.style.left = x + 'px'; c.style.top = y + 'px';
+    c.style.background = colors ? pick(colors) : (Math.random() < .5 ? '#e9bd7f' : '#4a2312');
+    tree.appendChild(c);
+    const dx = rnd(-26, 26), dy = -rnd(0, 22);
+    c.animate([{transform:'translate(0,0)',opacity:1},{transform:`translate(${dx}px,${dy}px)`,opacity:1,offset:.4},{transform:`translate(${dx*1.3}px,${dy+60}px)`,opacity:0}],
+      {duration:700, easing:'ease-in'}).onfinish = () => c.remove();
+  }
+}
+function fly(s, dur){
+  const h = hOf(s.kind), el = makeStick(s.kind, s.L, s.flip);
+  const o = ORIGIN[s.from], ox = o.x + rnd(-20, 20);
+  const spin = (s.from === 'R' ? 1 : -1) * 360;
+  const midX = (ox + s.x)/2 + (s.from==='R' ? -30 : 30), midY = Math.min(o.y, s.y) - 90 - rnd(0, 40);
+  return el.animate([
+    {transform: tf(ox, o.y + 10, s.L, -90, h), opacity:0},
+    {transform: tf(ox, o.y - 30, s.L, -90, h), opacity:1, offset:.15},
+    {transform: tf(midX, midY, s.L, -90 + spin*.6 + s.r*.5, h), offset:.55},
+    {transform: tf(s.x, s.y - 6, s.L, s.r + spin, h), offset:.9},
+    {transform: tf(s.x, s.y, s.L, s.r + spin, h)}
+  ], {duration: dur, easing:'cubic-bezier(.3,.1,.3,1)', fill:'forwards'}).finished.then(() => { crumbs(s.x, s.y); scene.sticks.push(s); return s; });
+}
+const BULB = ['#ff4b5c','#ffd65a','#ffffff','#7fe3ff','#ff9be0'];
+function bulbs(x, y, w){
+  const n = Math.max(0, Math.round(w / 70));
+  for (let i = 0; i < n; i++){
+    const b = document.createElement('div'); b.className = 'bulb';
+    const bx = x + rnd(-.42, .42) * w, by = y + rnd(-3, 3);
+    const col = pick(BULB);
+    scene.bulbs.push({x: bx, y: by, col});
+    b.style.left = bx + 'px'; b.style.top = by + 'px';
+    b.style.background = col; b.style.boxShadow = `0 0 8px 2px ${col}`;
+    b.style.animationDelay = rnd(0, 1.6) + 's';
+    tree.appendChild(b);
+  }
+}
+function pop(text, x, y){
+  const p = document.createElement('div'); p.className = 'pop'; p.textContent = text;
+  p.style.left = x + 'px'; p.style.top = (y - 34) + 'px';
+  deco.appendChild(p);
+  p.animate([{transform:'translate(-50%,8px) scale(.6)',opacity:0},{transform:'translate(-50%,0) scale(1.1)',opacity:1,offset:.25},{transform:'translate(-50%,-26px) scale(1)',opacity:0}],
+    {duration:900, easing:'ease-out'}).onfinish = () => p.remove();
+}
+function tearOpen(box, delay){
+  return sleep(delay).then(() => {
+    box.classList.remove('wiggle'); box.classList.add('open');
+    box.querySelector('.flap').animate([
+      {transform:'translate(0,0) rotate(0)', opacity:1},
+      {transform:'translate(-6px,-10px) rotate(-14deg)', opacity:1, offset:.35},
+      {transform:'translate(-60px,-140px) rotate(-70deg)', opacity:0}
+    ], {duration:850, easing:'cubic-bezier(.4,0,.6,1)', fill:'forwards'});
+    crumbs(box.offsetLeft + 70, box.offsetTop + 20, box.id === 'boxR' ? ['#e8202b','#fff'] : ['#1f8a43','#fff']);
+  });
+}
+const BOW = `<svg class="bow" viewBox="0 0 40 24"><path d="M20 12C12 2 3 3 4 10s10 6 16 2zM20 12c8-10 17-9 16-2s-10 6-16 2z" fill="#ffd34d" stroke="#c99413" stroke-width="1"/><path d="M18 13l-5 10M22 13l5 10" stroke="#ffd34d" stroke-width="3" stroke-linecap="round"/><circle cx="20" cy="12" r="3.2" fill="#f0b81f"/></svg>`;
+function toPot(){
+  const S = .6, w = 140 * S;
+  const go = (box, cxTarget, rot) => {
+    const curX = box.offsetLeft + 70;
+    box.classList.add('used', 'pot');
+    return box.animate([{transform:'translate(0,0) scale(1)'},
+      {transform:`translate(${(cxTarget-curX)*.5}px,-30px) scale(.8) rotate(${rot*2}deg)`, offset:.5},
+      {transform:`translate(${cxTarget-curX}px,-12px) scale(${S}) rotate(${rot}deg)`}],
+      {duration:900, easing:'cubic-bezier(.4,0,.2,1)', fill:'forwards'}).finished;
+  };
+  return Promise.all([go($('boxR'), 200 - w/2 + 2, -2), go($('boxA'), 200 + w/2 - 2, 2)]);
+}
+
+/* ---------- 쌓기 게임 ---------- */
+function updateScore(){
+  const n = Math.max(0, rows.length - 1);
+  $('lv').textContent = n + '단';
+  $('best').textContent = best ? `최고 ${best}단` : '';
+}
+async function start(){
+  if (phase !== 'intro') return;
+  phase = 'opening';
+  gameToken = null; pending = null;
+  track('game_start');
+  fetch('/api/apps/pepero-tree/start', {method: 'POST'}).then(r => r.json()).then(j => { gameToken = j.token; }).catch(() => {});
+  $('hint').style.display = 'none';
+  await Promise.all([tearOpen($('boxR'), 0), tearOpen($('boxA'), 260)]);
+  await sleep(400);
+  const trunk = [[192,572,90],[208,573,92],[200,568,88]].map(([x,y,r]) => ({kind:'trunk', x, y, r, L:52, from:'R'}));
+  const jobs = trunk.map((s, i) => sleep(i * 150).then(() => fly(s, 900)));
+  const base = {kind:'orig', x:200, y:BASE_Y, r:0, L:BASE_W, from:'R'};
+  jobs.push(sleep(450).then(() => fly(base, 1000)));
+  await Promise.all(jobs);
+  rows.push({x:200, w:BASE_W, y:BASE_Y, kind:'orig'});
+  bulbs(200, BASE_Y, BASE_W);
+  await toPot();
+  $('score').classList.add('on'); updateScore();
+  const h = $('hint'); h.textContent = '타이밍 맞춰서 탭! 삐져나간 건 잘려요'; h.classList.add('game'); h.style.display = '';
+  phase = 'play';
+  spawn();
+}
+function spawn(){
+  const i = rows.length, prev = rows[i - 1];
+  const kind = i % 2 ? 'almond' : 'orig', flip = i % 2 === 0;
+  const y = BASE_Y - i * STEP, dir = i % 2 ? 1 : -1;
+  // 위로 갈수록 조금씩 짧아져서 항상 트리 모양
+  const w0 = Math.max(6, prev.w - TAPER);
+  const el = makeStick(kind, w0, flip, ' moving');
+  cur = {el, kind, flip, y, w: w0, x: 200 - dir * RANGE, dir, speed: Math.min(470, 150 + i * 9), h: hOf(kind),
+         botErr: (i >= botMiss) ? rnd(.6, 1.2) * prev.w * (Math.random() < .5 ? -1 : 1) : rnd(-7, 7)};
+  place(el, cur.x, y, cur.w, cur.h);
+  // 카메라: 지금 쌓는 줄이 화면 330px 근처에 오도록
+  const ty = Math.max(0, 330 - y);
+  if (ty !== cam.ty) setCam(1, ty);
+}
+let lastT = 0;
+function loop(t){
+  const dt = Math.min(.05, (t - (lastT || t)) / 1000); lastT = t;
+  if (phase === 'play' && cur){
+    const step = cur.dir * cur.speed * dt;
+    cur.x += step;
+    if (Math.abs(cur.x - 200) > RANGE){ cur.x = 200 + Math.sign(cur.x - 200) * RANGE; cur.dir *= -1; }
+    place(cur.el, cur.x, cur.y, cur.w, cur.h);
+    if (AUTO){
+      const target = rows[rows.length - 1].x + cur.botErr;
+      if (Math.abs(cur.x - target) <= Math.abs(step) + .5) drop();
+    }
+  }
+  requestAnimationFrame(loop);
+}
+requestAnimationFrame(loop);
+
+function fall(kind, x, y, w, h, dirSign){
+  const el = makeStick(kind, w, false, ' cut');
+  el.animate([
+    {transform: `translate(${x - w/2}px, ${y - h/2}px) rotate(0deg)`, opacity:1},
+    {transform: `translate(${x - w/2 + dirSign*40}px, ${y - h/2 + 520}px) rotate(${dirSign*160}deg)`, opacity:.2}
+  ], {duration: 1100, easing:'cubic-bezier(.5,0,.9,.6)', fill:'forwards'}).onfinish = () => el.remove();
+}
+function drop(){
+  if (phase !== 'play' || !cur) return;
+  if (rows.length === 2) $('hint').style.display = 'none';
+  const prev = rows[rows.length - 1];
+  let c = cur; cur = null;
+  c.el.classList.remove('moving');
+  let dx = c.x - prev.x;
+  if (Math.abs(dx) <= PERFECT){
+    c.x = prev.x; dx = 0; combo++;
+    pop(combo >= 2 ? `PERFECT x${combo}` : 'PERFECT', c.x, c.y);
+    crumbs(c.x, c.y, ['#ffd77a', '#fff']);
+  } else combo = 0;
+  const L = Math.max(c.x - c.w/2, prev.x - prev.w/2), R = Math.min(c.x + c.w/2, prev.x + prev.w/2);
+  if (R - L <= 1){
+    c.el.remove();
+    fall(c.kind, c.x, c.y, c.w, c.h, Math.sign(dx) || 1);
+    return gameOver();
+  }
+  if (dx > 0) fall(c.kind, (R + c.x + c.w/2) / 2, c.y, c.x + c.w/2 - R, c.h, 1);
+  else if (dx < 0) fall(c.kind, (c.x - c.w/2 + L) / 2, c.y, L - (c.x - c.w/2), c.h, -1);
+  const nx = (L + R) / 2, nw = R - L;
+  place(c.el, nx, c.y, nw, c.h);
+  rows.push({x: nx, w: nw, y: c.y, kind: c.kind});
+  scene.sticks.push({kind: c.kind, x: nx, y: c.y, r: 0, L: nw, flip: c.flip});
+  bulbs(nx, c.y, nw);
+  updateScore();
+  if (navigator.vibrate) navigator.vibrate(dx === 0 ? 25 : 8);
+  spawn();
+}
+async function gameOver(){
+  phase = 'over';
+  const n = rows.length - 1;
+  const isBest = n > best;
+  if (isBest){ best = n; try { localStorage.setItem('app:pepero-tree:best', best); } catch (e) {} }
+  updateScore();
+  track('game_over', {score: n, best, is_best: isBest});
+  await sleep(700);
+  const top = rows[rows.length - 1];
+  const st = $('star'); st.style.left = top.x + 'px'; st.style.top = (top.y - 30) + 'px';
+  scene.star = {x: top.x, y: top.y - 30};
+  // 전체 트리가 보이게 줌아웃
+  const topY = top.y - 62;
+  const s = Math.min(1, (ORG.y - 112) / (ORG.y - topY));
+  setCam(s, 0, true);
+  $('score').classList.remove('on');
+  await sleep(900);
+  st.classList.add('on'); $('glow').classList.add('on');
+  await sleep(500);
+  await hangGarlands();
+  const k = Math.min(14, 5 + Math.round(n / 4));
+  for (let i = 0; i < k; i++) addOrnament(null, null, i * 120);
+  await sleep(k * 120 + 400);
+  $('res').innerHTML = `빼빼로 트리 <b>${n}단</b> 완성` + (isBest && n > 0 ? ' · 최고 기록!' : '');
+  pending = n > 0 ? {score: n, token: gameToken} : null;
+  $('rankEnd').textContent = pending ? '랭킹 등록' : '랭킹';
+  updateCount();
+  $('end').classList.add('on'); $('tip').classList.add('on');
+  phase = 'done';
+  invalidate();
+}
+
+/* 뜯은 상자 조각 -> 가랜드 */
+function bez(p0, c, p1, t){ const u = 1 - t; return [u*u*p0[0] + 2*u*t*c[0] + t*t*p1[0], u*u*p0[1] + 2*u*t*c[1] + t*t*p1[1]]; }
+function bezAng(p0, c, p1, t){ const dx = 2*(1-t)*(c[0]-p0[0]) + 2*t*(p1[0]-c[0]), dy = 2*(1-t)*(c[1]-p0[1]) + 2*t*(p1[1]-c[1]); return Math.atan2(dy, dx) * 180 / Math.PI; }
+function garlands(){
+  const n = rows.length, g = [];
+  if (n < 5) return g;
+  const flipA = Math.random() < .5;
+  const pairs = n < 10 ? [[.15, .45]] : n < 18 ? [[.1, .3], [.5, .7]] : [[.08, .22], [.38, .52], [.66, .78]];
+  pairs.forEach(([fa, fb], k) => {
+    const a = rows[Math.round(fa * (n - 1))], b = rows[Math.round(fb * (n - 1))];
+    if (a.w < 40 || b.w < 30) return;
+    const ltr = (k % 2 === 0) !== flipA;
+    const Lp = r => [r.x - r.w/2 + 8, r.y - 2], Rp = r => [r.x + r.w/2 - 8, r.y - 2];
+    const p0 = ltr ? Lp(a) : Rp(a), p1 = ltr ? Rp(b) : Lp(b);
+    const c = [(p0[0] + p1[0]) / 2, Math.max(p0[1], p1[1]) + 20];
+    const len = Math.hypot(p1[0] - p0[0], p1[1] - p0[1]);
+    g.push({p0, c, p1, n: Math.max(3, Math.round(len / 22))});
+  });
+  return g;
+}
+async function hangGarlands(){
+  const gs = garlands();
+  garland.innerHTML = '';
+  let idx = 0; const jobs = [];
+  for (const g of gs){
+    const path = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+    path.setAttribute('d', `M${g.p0[0]},${g.p0[1]} Q${g.c[0]},${g.c[1]} ${g.p1[0]},${g.p1[1]}`);
+    garland.appendChild(path);
+    scene.garlands.push(g);
+    const len = path.getTotalLength();
+    path.style.strokeDasharray = len; path.style.strokeDashoffset = len;
+    path.animate([{strokeDashoffset: len}, {strokeDashoffset: 0}], {duration: 500, fill:'forwards'});
+    for (let k = 0; k < g.n; k++){
+      const t = (k + .5) / g.n, [x, y] = bez(g.p0, g.c, g.p1, t);
+      const ang = bezAng(g.p0, g.c, g.p1, t);
+      const red = idx % 2 === 0;
+      const sh = document.createElement('div'); sh.className = 'shard ' + (red ? 'r' : 'g');
+      deco.appendChild(sh);
+      const fromX = red ? 160 : 240, fromY = 612;
+      const a = ang > 90 ? ang - 180 : ang < -90 ? ang + 180 : ang;
+      scene.shards.push({x, y, a, red});
+      jobs.push(sh.animate([
+        {transform:`translate(${fromX-7.5}px,${fromY}px) rotate(${rnd(-180,180)}deg) scale(.4)`, opacity:0},
+        {transform:`translate(${fromX-7.5}px,${fromY-20}px) rotate(${rnd(-90,90)}deg) scale(.8)`, opacity:1, offset:.2},
+        {transform:`translate(${x-7.5}px,${y}px) rotate(${a}deg) scale(1)`, opacity:1}
+      ], {duration: 700, delay: idx * 45, easing:'cubic-bezier(.3,.2,.2,1)', fill:'forwards'}).finished);
+      idx++;
+    }
+    await sleep(220);
+  }
+  await Promise.all(jobs);
+}
+
+/* 랜덤 장식 */
+let gid = 0;
+const PAL = ['#e8202b','#ffcf3f','#2fa3ff','#ff7ac8','#9b6bff','#25c46b','#ffffff','#ff8a2a'];
+const ORN = {
+  ball(){ const c = pick(PAL), id = 'b' + (gid++);
+    return `<svg viewBox="0 0 30 30"><defs><radialGradient id="${id}" cx=".35" cy=".35" r=".75"><stop offset="0" stop-color="#fff" stop-opacity=".9"/><stop offset=".25" stop-color="${c}"/><stop offset="1" stop-color="${c}" stop-opacity=".75"/></radialGradient></defs><line x1="15" y1="0" x2="15" y2="5" stroke="#f3d27a"/><rect x="12" y="4" width="6" height="4" rx="1" fill="#d9b04a"/><circle cx="15" cy="18" r="10" fill="url(#${id})"/></svg>`; },
+  stripe(){ const c = pick(PAL), c2 = pick(['#fff','#ffcf3f']), id = 's' + (gid++);
+    return `<svg viewBox="0 0 30 30"><defs><clipPath id="${id}"><circle cx="15" cy="18" r="10"/></clipPath></defs><line x1="15" y1="0" x2="15" y2="5" stroke="#f3d27a"/><rect x="12" y="4" width="6" height="4" rx="1" fill="#d9b04a"/><g clip-path="url(#${id})"><rect x="0" y="0" width="30" height="30" fill="${c}"/><rect x="0" y="14" width="30" height="3" fill="${c2}"/><rect x="0" y="20" width="30" height="3" fill="${c2}"/></g><circle cx="11" cy="14" r="2.5" fill="#fff" opacity=".5"/></svg>`; },
+  cane(){ return `<svg viewBox="0 0 30 30"><path d="M18 28V10a5 5 0 0 0-10 0" fill="none" stroke="#fff" stroke-width="4.5" stroke-linecap="round"/><path d="M18 28V10a5 5 0 0 0-10 0" fill="none" stroke="#e8202b" stroke-width="4.5" stroke-dasharray="3 3" stroke-linecap="butt"/></svg>`; },
+  gift(){ const c = pick(PAL.filter(x => x !== '#ffffff')), r = pick(['#ffcf3f','#fff','#e8202b']);
+    return `<svg viewBox="0 0 30 30"><line x1="15" y1="0" x2="15" y2="8" stroke="#f3d27a"/><rect x="5" y="11" width="20" height="16" rx="2" fill="${c}"/><rect x="13" y="11" width="4" height="16" fill="${r}"/><rect x="5" y="16" width="20" height="3" fill="${r}"/><path d="M15 11c-5-6-9-2-6 0zM15 11c5-6 9-2 6 0z" fill="${r}"/></svg>`; },
+  bell(){ return `<svg viewBox="0 0 30 30"><line x1="15" y1="0" x2="15" y2="5" stroke="#f3d27a"/><path d="M15 5c-6 0-8 5-8 11v5l-3 3h22l-3-3v-5c0-6-2-11-8-11z" fill="#ffcf3f" stroke="#c99413"/><circle cx="15" cy="26" r="2.6" fill="#c99413"/><path d="M8 7c3-2 4 1 7 1s4-3 7-1" fill="none" stroke="#e8202b" stroke-width="2.5"/></svg>`; },
+  star(){ const c = pick(['#ffcf3f','#fff','#ff7ac8']);
+    return `<svg viewBox="0 0 30 30"><line x1="15" y1="0" x2="15" y2="6" stroke="#f3d27a"/><path d="M15 6l2.9 6 6.6.8-4.9 4.6 1.3 6.6L15 20.7 9.1 24l1.3-6.6-4.9-4.6 6.6-.8z" fill="${c}" stroke="#fff6cf"/></svg>`; },
+  snow(){ return `<svg viewBox="0 0 30 30"><line x1="15" y1="0" x2="15" y2="6" stroke="#f3d27a"/><g stroke="#e6f6ff" stroke-width="2" stroke-linecap="round"><path d="M15 7v20M6.3 12l17.4 10M6.3 22l17.4-10"/><path d="M12 9l3 3 3-3M12 25l3-3 3 3" fill="none"/></g></svg>`; },
+  heart(){ const c = pick(['#e8202b','#ff7ac8','#ff4b5c']);
+    return `<svg viewBox="0 0 30 30"><line x1="15" y1="0" x2="15" y2="8" stroke="#f3d27a"/><path d="M15 27S4 20 4 13a5.5 5.5 0 0 1 11-1 5.5 5.5 0 0 1 11 1c0 7-11 14-11 14z" fill="${c}"/><circle cx="10" cy="13" r="2" fill="#fff" opacity=".6"/></svg>`; },
+  mini(){ const a = Math.random() < .5;
+    return `<svg viewBox="0 0 30 30"><line x1="15" y1="0" x2="15" y2="6" stroke="#f3d27a"/><g transform="rotate(${rnd(-25,25)} 15 18)"><rect x="12" y="6" width="6" height="7" rx="2" fill="#e9bd7f"/><rect x="12" y="12" width="6" height="16" rx="3" fill="${a ? '#5a2c15' : '#4a2312'}"/>${a ? '<circle cx="14" cy="16" r="1" fill="#e3b47d"/><circle cx="16.5" cy="20" r="1" fill="#e3b47d"/><circle cx="14" cy="24" r="1" fill="#e3b47d"/>' : ''}</g></svg>`; },
+  sock(){ const c = pick(['#e8202b','#1f8a43']);
+    return `<svg viewBox="0 0 30 30"><line x1="15" y1="0" x2="15" y2="5" stroke="#f3d27a"/><path d="M11 9h10v10l-2 6c-1 3-5 3-8 2l-3-1c-2-1-2-4 0-5l3-2z" fill="${c}"/><rect x="10" y="5" width="12" height="5" rx="2" fill="#fff"/></svg>`; },
+};
+const ORN_KEYS = Object.keys(ORN);
+/* ---------- 이미지로 그리기 ---------- */
+const IW = 1080, IH = 1350, K = 1.85, OX = (IW - 400 * K) / 2, OY = -14;
+function svgImg(str, w, h){
+  const s = str.replace(/<svg([^>]*)>/, (m, a) => `<svg xmlns="http://www.w3.org/2000/svg" width="${w}" height="${h}"${a.replace(/class="[^"]*"/, '')}>`);
+  return new Promise(res => { const im = new Image(); im.onload = () => res(im); im.onerror = () => res(null);
+    im.src = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(s); });
+}
+function rr(c, x, y, w, h, r){ c.beginPath(); c.moveTo(x + r, y); c.arcTo(x + w, y, x + w, y + h, r); c.arcTo(x + w, y + h, x, y + h, r); c.arcTo(x, y + h, x, y, r); c.arcTo(x, y, x + w, y, r); c.closePath(); }
+function drawStick(c, s){
+  const h = hOf(s.kind), L = s.L;
+  c.save(); c.translate(s.x, s.y); c.rotate(s.r * Math.PI / 180);
+  if (s.flip) c.scale(-1, 1);
+  let g;
+  if (s.kind === 'trunk'){ g = c.createLinearGradient(-L/2, 0, L/2, 0); g.addColorStop(0, '#c98f4f'); g.addColorStop(.4, '#e9bd7f'); g.addColorStop(1, '#c98f4f'); }
+  else { const ch = s.kind === 'almond' ? '#5a2c15' : '#4a2312'; g = c.createLinearGradient(-L/2, 0, L/2, 0);
+    g.addColorStop(0, '#e9bd7f'); g.addColorStop(.21, '#e9bd7f'); g.addColorStop(.23, ch); g.addColorStop(1, ch); }
+  c.shadowColor = 'rgba(0,0,0,.35)'; c.shadowBlur = 4; c.shadowOffsetY = 2;
+  rr(c, -L/2, -h/2, L, h, h/2); c.fillStyle = g; c.fill();
+  c.shadowColor = 'transparent';
+  c.save(); c.clip();
+  c.fillStyle = 'rgba(255,255,255,.22)'; c.fillRect(-L/2, -h/2, L, 2);
+  c.fillStyle = 'rgba(0,0,0,.25)'; c.fillRect(-L/2, h/2 - 2, L, 2);
+  if (s.kind === 'almond'){
+    const cols = ['#e3b47d', '#f0cc9a', '#c8925a'];
+    for (let x = -L/2 + L * .24; x < L/2 - 3; x += 3.2){ c.fillStyle = pick(cols); c.beginPath(); c.arc(x + rnd(-1, 1), rnd(-h/2 + 2.5, h/2 - 2.5), rnd(1, 1.7), 0, 6.29); c.fill(); }
+  }
+  c.restore(); c.restore();
+}
+const ZIG = [[0,18],[8,26],[17,18],[26,26],[35,18],[44,26],[53,18],[62,26],[70,18],[79,26],[88,18],[97,26],[106,18],[115,26],[124,18],[132,26],[140,18],[140,118],[0,118]];
+function drawBox(c, cxp, rot, red, bowImg){
+  c.save(); c.translate(cxp, 588); c.rotate(rot * Math.PI / 180); c.scale(.6, .6); c.translate(-70, 0);
+  const g = c.createLinearGradient(0, 0, 140, 118);
+  if (red){ g.addColorStop(0, '#ef2a35'); g.addColorStop(.6, '#c4121d'); g.addColorStop(1, '#a20d17'); }
+  else { g.addColorStop(0, '#2f9a4a'); g.addColorStop(.6, '#16753a'); g.addColorStop(1, '#0e5a2b'); }
+  c.beginPath(); ZIG.forEach(([x, y], i) => i ? c.lineTo(x, y) : c.moveTo(x, y)); c.closePath();
+  c.fillStyle = g; c.fill();
+  c.save(); c.clip(); c.fillStyle = 'rgba(0,0,0,.18)'; c.fillRect(0, 108, 140, 10); c.restore();
+  c.textAlign = 'center'; c.textBaseline = 'top';
+  c.font = 'italic 32px Jua'; c.fillStyle = 'rgba(0,0,0,.2)'; c.fillText('빼빼로', 72, 36); c.fillStyle = '#fff'; c.fillText('빼빼로', 70, 34);
+  const lab = red ? 'ORIGINAL' : 'ALMOND'; c.font = '12px Jua';
+  const tw = c.measureText(lab).width + 18 + lab.length; rr(c, 70 - tw/2, 72, tw, 18, 9); c.fillStyle = '#fff'; c.fill();
+  c.fillStyle = red ? '#c4121d' : '#16753a'; c.fillText(lab.split('').join(String.fromCharCode(8202)), 70, 75);
+  drawStick(c, {kind: red ? 'orig' : 'almond', x: 70, y: 100, r: -4, L: 104});
+  if (bowImg) c.drawImage(bowImg, 50, 6, 40, 24);
+  c.restore();
+}
+function rowNear(y){
+  let bestR = rows[1] || rows[0], d = 1e9;
+  for (const r of rows.slice(1)) { const dd = Math.abs(r.y - y); if (dd < d){ d = dd; bestR = r; } }
+  return bestR;
+}
+function spotOn(r, x){
+  const half = Math.max(0, r.w / 2 - 8);
+  return [x == null ? r.x + rnd(-half, half) : Math.min(r.x + half, Math.max(r.x - half, x)), r.y + 3];
+}
+function addOrnament(x, y, delay = 0){
+  if (rows.length < 2) return;
+  let pos;
+  if (x == null) pos = spotOn(pick(rows.slice(1).filter(r => r.w > 14).length ? rows.slice(1).filter(r => r.w > 14) : rows.slice(1)));
+  else pos = spotOn(rowNear(y), x);
+  [x, y] = pos;
+  const kind = pick(ORN_KEYS);
+  const o = document.createElement('div');
+  o.className = 'orn';
+  o.style.left = x + 'px'; o.style.top = y + 'px';
+  const sz = kind === 'mini' || kind === 'cane' ? 32 : rnd(26, 33);
+  o.style.width = o.style.height = sz + 'px'; o.style.marginLeft = (-sz/2) + 'px';
+  const svg = ORN[kind]();
+  o.innerHTML = svg;
+  scene.orns.push({x, y, sz, svg, rot: rnd(-7, 7)});
+  deco.appendChild(o);
+  o.animate([{transform:'translateY(-40px) scale(0)', opacity:0},{transform:'translateY(4px) scale(1.15)', opacity:1, offset:.6},{transform:'translateY(0) scale(1)', opacity:1}],
+    {duration:550, delay, easing:'cubic-bezier(.3,1.4,.5,1)', fill:'backwards'}).finished.then(() => {
+      o.classList.add('swing'); o.style.animationDelay = (-rnd(0, 2.6)) + 's';
+    });
+  ornCount++; updateCount();
+  if (phase === 'done') invalidate();
+}
+function updateCount(){ $('cnt').textContent = `최고 ${best}단 · 오리지널+아몬드 ${Math.max(0, rows.length - 1) + 1}개 · 장식 ${ornCount}개`; }
+
+async function renderImage(){
+  await Promise.all([document.fonts.load('42px "Dancing Script"'), document.fonts.load('32px Jua')]).catch(() => {});
+  const cv2 = document.createElement('canvas'); cv2.width = IW; cv2.height = IH;
+  const c = cv2.getContext('2d');
+  c.fillStyle = '#0d1424'; c.fillRect(0, 0, IW, IH);
+  let g = c.createRadialGradient(IW/2, IH * 1.1, 0, IW/2, IH * 1.1, IH * .75); g.addColorStop(0, '#3a1220'); g.addColorStop(1, 'rgba(58,18,32,0)'); c.fillStyle = g; c.fillRect(0, 0, IW, IH);
+  g = c.createRadialGradient(IW/2, -IH * .1, 0, IW/2, -IH * .1, IH * .65); g.addColorStop(0, '#1d2b52'); g.addColorStop(1, 'rgba(29,43,82,0)'); c.fillStyle = g; c.fillRect(0, 0, IW, IH);
+  for (let i = 0; i < 170; i++){ const r = rnd(1, 4); c.fillStyle = `rgba(255,255,255,${.3 + r/8})`; c.beginPath(); c.arc(rnd(0, IW), rnd(0, IH), r, 0, 6.29); c.fill(); }
+  c.save(); c.translate(OX, OY); c.scale(K, K);
+  c.textAlign = 'center'; c.textBaseline = 'top'; c.font = '42px "Dancing Script"';
+  c.shadowColor = 'rgba(255,200,90,.6)'; c.shadowBlur = 18; c.fillStyle = '#ffd77a'; c.fillText('Merry Pepero-mas', 200, 30); c.shadowBlur = 0; c.shadowColor = 'transparent';
+  // 월드 변환 그대로 적용
+  c.translate(0, cam.ty); c.translate(ORG.x, ORG.y); c.scale(cam.s, cam.s); c.translate(-ORG.x, -ORG.y);
+  g = c.createRadialGradient(200, 520, 0, 200, 520, 220); g.addColorStop(0, 'rgba(255,214,120,.16)'); g.addColorStop(1, 'rgba(255,214,120,0)'); c.fillStyle = g; c.fillRect(-100, 280, 600, 500);
+  for (const s of scene.sticks) drawStick(c, s);
+  for (const b of scene.bulbs){ c.shadowColor = b.col; c.shadowBlur = 10; c.fillStyle = b.col; c.beginPath(); c.arc(b.x, b.y, 3.5, 0, 6.29); c.fill(); }
+  c.shadowBlur = 0; c.shadowColor = 'transparent';
+  c.strokeStyle = 'rgba(243,210,122,.9)'; c.lineWidth = 1.6;
+  for (const gl of scene.garlands){ c.beginPath(); c.moveTo(...gl.p0); c.quadraticCurveTo(...gl.c, ...gl.p1); c.stroke(); }
+  for (const sh of scene.shards){
+    c.save(); c.translate(sh.x, sh.y); c.rotate(sh.a * Math.PI / 180);
+    const sg = c.createLinearGradient(0, 0, 0, 15); if (sh.red){ sg.addColorStop(0, '#f2343e'); sg.addColorStop(1, '#b20f19'); } else { sg.addColorStop(0, '#34a852'); sg.addColorStop(1, '#0f5f2d'); }
+    c.fillStyle = sg; c.beginPath(); c.moveTo(-7.5, 0); c.lineTo(7.5, 0); c.lineTo(0, 15); c.closePath(); c.fill(); c.restore();
+  }
+  const imgs = await Promise.all(scene.orns.map(o => svgImg(o.svg, o.sz * 3, o.sz * 3)));
+  scene.orns.forEach((o, i) => { if (!imgs[i]) return; c.save(); c.translate(o.x, o.y - 4); c.rotate(o.rot * Math.PI / 180);
+    c.shadowColor = 'rgba(0,0,0,.35)'; c.shadowBlur = 2; c.shadowOffsetY = 2; c.drawImage(imgs[i], -o.sz/2, 0, o.sz, o.sz); c.restore(); });
+  if (scene.star){
+    const starImg = await svgImg($('star').innerHTML, 180, 180);
+    if (starImg){ c.save(); c.shadowColor = 'rgba(255,210,90,.9)'; c.shadowBlur = 12; c.drawImage(starImg, scene.star.x - 30, scene.star.y - 30, 60, 60); c.restore(); }
+  }
+  const bowImg = await svgImg(BOW, 120, 72);
+  drawBox(c, 160, -2, true, bowImg); drawBox(c, 240, 2, false, bowImg);
+  c.restore();
+  c.textAlign = 'center'; c.textBaseline = 'alphabetic';
+  const n = Math.max(0, rows.length - 1);
+  c.font = '40px Jua'; c.fillStyle = '#fff'; c.fillText(`빼빼로 트리 ${n}단 쌓기 성공`, IW/2, IH - 96);
+  c.font = '26px Jua'; c.fillStyle = 'rgba(255,233,176,.75)'; c.fillText('app.bini59.dev/apps/pepero-tree', IW/2, IH - 48);
+  return new Promise(res => cv2.toBlob(res, 'image/png'));
+}
+let cached = null, cacheT = 0, rendering = null;
+function invalidate(){ cached = null; dirty = true; clearTimeout(cacheT); cacheT = setTimeout(syncTree, 350); }
+
+/* ---------- 결과 링크 (/t/<id>) : 트리 이미지 + X 카드용 OG 이미지 업로드 ---------- */
+let treeLink = null, dirty = true, syncChain = Promise.resolve();
+const blobImg = b => new Promise((res, rej) => { const im = new Image(); im.onload = () => res(im); im.onerror = rej; im.src = URL.createObjectURL(b); });
+function jpegOf(im){ const c = document.createElement('canvas'); c.width = im.width; c.height = im.height; c.getContext('2d').drawImage(im, 0, 0); return c.toDataURL('image/jpeg', .86); }
+function ogOf(im, n){
+  const c = document.createElement('canvas'); c.width = 1200; c.height = 630; const x = c.getContext('2d');
+  x.fillStyle = '#0d1424'; x.fillRect(0, 0, 1200, 630);
+  let g = x.createRadialGradient(870, 700, 0, 870, 700, 600); g.addColorStop(0, '#3a1220'); g.addColorStop(1, 'rgba(58,18,32,0)'); x.fillStyle = g; x.fillRect(0, 0, 1200, 630);
+  g = x.createRadialGradient(870, -60, 0, 870, -60, 520); g.addColorStop(0, '#1d2b52'); g.addColorStop(1, 'rgba(29,43,82,0)'); x.fillStyle = g; x.fillRect(0, 0, 1200, 630);
+  for (let i = 0; i < 90; i++){ const r = rnd(1, 3); x.fillStyle = `rgba(255,255,255,${.3 + r/8})`; x.beginPath(); x.arc(rnd(560, 1200), rnd(0, 630), r, 0, 6.29); x.fill(); }
+  x.save(); x.shadowColor = 'rgba(0,0,0,.55)'; x.shadowBlur = 30; rr(x, 70, 15, 480, 600, 22); x.fillStyle = '#000'; x.fill(); x.restore();
+  x.save(); rr(x, 70, 15, 480, 600, 22); x.clip(); x.drawImage(im, 70, 15, 480, 600); x.restore();
+  x.textAlign = 'center'; x.textBaseline = 'alphabetic';
+  x.font = '52px "Dancing Script"'; x.fillStyle = '#ffd77a'; x.shadowColor = 'rgba(255,200,90,.6)'; x.shadowBlur = 16; x.fillText('Merry Pepero-mas', 875, 150); x.shadowBlur = 0;
+  x.font = '60px Jua'; x.fillStyle = '#fff'; x.fillText('빼빼로 트리', 875, 260);
+  x.font = '150px Jua'; x.fillStyle = '#ffd77a'; x.fillText(`${n}단`, 875, 420);
+  x.font = '30px Jua'; x.fillStyle = '#f3c9c9'; x.fillText('타이밍 맞춰 쌓은 내 트리', 875, 490);
+  x.font = '26px Jua'; x.fillStyle = 'rgba(255,233,176,.8)'; x.fillText('app.bini59.dev/apps/pepero-tree', 875, 570);
+  return c.toDataURL('image/jpeg', .86);
+}
+async function doSync(){
+  if (!dirty || phase !== 'done') return;
+  dirty = false;
+  const n = Math.max(0, rows.length - 1);
+  const im = await blobImg(await getImage());
+  const body = {score: n, image: jpegOf(im), og: ogOf(im, n)};
+  if (treeLink) body.key = treeLink.key;
+  const r = await fetch(treeLink ? `/api/apps/pepero-tree/trees/${treeLink.id}` : '/api/apps/pepero-tree/trees', {method: treeLink ? 'PUT' : 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body)});
+  if (!r.ok){ dirty = true; throw new Error('upload ' + r.status); }
+  const j = await r.json();
+  if (!treeLink) treeLink = {id: j.id, key: j.key};
+}
+function syncTree(){ syncChain = syncChain.then(doSync).catch(e => console.warn(e)); return syncChain; }
+function ensureLink(){ return dirty ? syncTree() : syncChain; }
+function getImage(){
+  if (cached) return Promise.resolve(cached);
+  if (!rendering) rendering = renderImage().then(b => { cached = b; rendering = null; return b; });
+  return rendering;
+}
+const SITE = 'https://app.bini59.dev/apps/pepero-tree/';
+const shareURL = () => treeLink ? `${SITE}t/${treeLink.id}` : SITE;
+// 공유 문구: 단수 구간별로, 판마다 하나 랜덤
+const COPY = [
+  [5,   ['빼빼로 트리 {n}단에서 와르르. 빼빼로만 날렸다', '{n}단 쌓고 무너짐. 이거 생각보다 어려움']],
+  [15,  ['빼빼로 뜯어서 트리 {n}단 쌓음. 너는 몇 단?', '빼빼로 트리 {n}단. 손이 덜덜 떨림']],
+  [30,  ['빼빼로로 트리 {n}단 쌓았다. 이거 이길 사람?', '올해 크리스마스 트리는 빼빼로 {n}단으로 끝']],
+  [1e9, ['빼빼로 트리 {n}단 달성. 이거 넘으면 인정', '빼빼로 {n}단 트리 장인 등장']],
+];
+let copyPick = Math.random() < .5 ? 0 : 1, myRank = null;
+const tweetText = () => {
+  const n = Math.max(0, rows.length - 1);
+  const t = COPY.find(([max]) => n < max)[1][copyPick].replace('{n}', n);
+  return myRank ? `${t} (랭킹 ${myRank}위)` : t;
+};
+const intentURL = () => 'https://x.com/intent/post?' + new URLSearchParams({text: tweetText(), url: shareURL(), hashtags: '빼빼로트리'}).toString();
+const isMobile = matchMedia('(pointer:coarse)').matches;
+function toast(msg){ const t = $('toast'); t.textContent = msg; t.classList.add('on'); setTimeout(() => t.classList.remove('on'), 2400); }
+function download(blob){ const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = `pepero-tree-${Math.max(0, rows.length - 1)}.png`; document.body.appendChild(a); a.click(); a.remove(); }
+let shotURL = null;
+const isIOS = /iPad|iPhone|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+const isAndroid = /Android/i.test(navigator.userAgent);
+async function showShot(){
+  const blob = await getImage();
+  if (shotURL) URL.revokeObjectURL(shotURL);
+  shotURL = URL.createObjectURL(blob);
+  $('shot').src = shotURL; $('dl').href = shotURL;
+  $('modal').classList.add('on');
+}
+$('save').onclick = async () => {
+  const n = Math.max(0, rows.length - 1);
+  track('image_save', {score: n, platform: isIOS ? 'ios' : isAndroid ? 'android' : 'other'});
+  // 아이폰: 바로 공유 시트 -> "이미지 저장"
+  if (isIOS && navigator.canShare){
+    const png = cached || await getImage();
+    const file = new File([png], `pepero-tree-${n}.png`, {type: 'image/png'});
+    if (navigator.canShare({files: [file]})){
+      try { await navigator.share({files: [file]}); return; }
+      catch (e) { if (e.name === 'AbortError') return; }
+    }
+    return showShot();   // 공유 시트가 안 뜨면 길게 눌러 저장
+  }
+  // 안드로이드, PC: 바로 다운로드
+  if (isAndroid || !isMobile){
+    download(await getImage());
+    toast('트리 이미지 저장됨');
+    return;
+  }
+  showShot();
+};
+$('mclose').onclick = () => $('modal').classList.remove('on');
+$('modal').onclick = e => { if (e.target.id === 'modal') $('modal').classList.remove('on'); };
+async function shareX(){
+  // 이미지 첨부/다운로드 없이 결과 링크만. 링크 카드에 내 트리 이미지가 붙어서 나와요
+  track('share', {method: 'x', score: Math.max(0, rows.length - 1)});
+  const w = window.open('', '_blank');
+  await ensureLink();
+  const u = intentURL();
+  if (w) w.location.href = u; else location.href = u;
+}
+$('xshare').onclick = shareX; $('mx').onclick = shareX;
+$('share').onclick = async () => {
+  track('share', {method: 'link', score: Math.max(0, rows.length - 1)});
+  await ensureLink();
+  const data = {title:'빼빼로 트리 쌓기', text: tweetText(), url: shareURL()};
+  try { if (navigator.share) { await navigator.share(data); return; } } catch (e) { if (e.name === 'AbortError') return; }
+  try { await navigator.clipboard.writeText(data.url); } catch (e) {}
+  toast('링크 복사됨! 붙여넣기 해서 자랑하세요');
+};
+$('add').onclick = () => addOrnament();
+
+function reset(){
+  tree.innerHTML = ''; deco.innerHTML = ''; garland.innerHTML = '';
+  for (const k in scene) scene[k] = [];
+  delete scene.star;
+  rows = []; cur = null; combo = 0; ornCount = 0; cached = null; treeLink = null; dirty = true;
+  copyPick = Math.random() < .5 ? 0 : 1; myRank = null;
+  setCam(1, 0);
+  $('star').classList.remove('on'); $('glow').classList.remove('on'); $('end').classList.remove('on'); $('tip').classList.remove('on');
+  $('score').classList.remove('on');
+  for (const b of [$('boxR'), $('boxA')]){
+    b.getAnimations().forEach(a => a.cancel());
+    b.querySelector('.flap').getAnimations().forEach(a => a.cancel());
+    b.classList.remove('open','used','pot'); b.classList.add('wiggle');
+  }
+  const h = $('hint'); h.textContent = '상자를 눌러서 뜯어주세요'; h.classList.remove('game'); h.style.display = '';
+  phase = 'intro';
+  if (AUTO) start();
+}
+$('again').onclick = () => { track('game_retry'); reset(); };
+
+/* ---------- 리더보드 ---------- */
+const esc = s => String(s).replace(/[&<>"']/g, ch => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[ch]));
+async function loadBoard(){
+  const list = $('lbList');
+  list.innerHTML = '<div class="empty">불러오는 중...</div>';
+  try {
+    const j = await (await fetch('/api/apps/pepero-tree/leaderboard?limit=50', {cache: 'no-store'})).json();
+    $('lbSub').textContent = `이름별 최고 기록 · 참가 ${j.players}명`;
+    if (!j.top.length){ list.innerHTML = '<div class="empty">아직 기록이 없어요. 1등 차지하세요</div>'; return; }
+    list.innerHTML = j.top.map((r, i) => `<li class="${r.name === myName ? 'me' : ''}"><span class="n">${i + 1}</span><span class="nm">${esc(r.name)}</span><span class="sc">${r.score}단</span></li>`).join('');
+    const me = list.querySelector('li.me'); if (me) me.scrollIntoView({block: 'nearest'});
+  } catch (e) { list.innerHTML = '<div class="empty">랭킹을 불러오지 못했어요</div>'; }
+}
+function openBoard(){
+  const mine = $('mine');
+  $('lbMsg').textContent = '';
+  if (pending){ mine.classList.add('on'); $('mineT').textContent = `내 기록 ${pending.score}단, 랭킹에 올릴까요?`; $('nick').value = myName; }
+  else mine.classList.remove('on');
+  $('lb').classList.add('on');
+  track('leaderboard_open', {pending: !!pending});
+  loadBoard();
+}
+$('rankTop').onclick = e => { e.stopPropagation(); openBoard(); };
+$('rankTop').addEventListener('pointerdown', e => e.stopPropagation());
+$('rankEnd').onclick = openBoard;
+$('lbClose').onclick = () => $('lb').classList.remove('on');
+$('lb').onclick = e => { if (e.target.id === 'lb') $('lb').classList.remove('on'); };
+$('nick').addEventListener('keydown', e => { e.stopPropagation(); if (e.key === 'Enter') submitScore(); });
+async function submitScore(){
+  const name = $('nick').value.trim();
+  if (!name){ $('lbMsg').textContent = '닉네임을 입력해주세요'; return; }
+  if (!pending) return;
+  $('submit').disabled = true;
+  try {
+    const r = await fetch('/api/apps/pepero-tree/scores', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({name, score: pending.score, token: pending.token})});
+    const j = await r.json();
+    if (!r.ok){ $('lbMsg').textContent = j.error || '등록 실패'; return; }
+    myName = j.name; localStorage.setItem('app:pepero-tree:name', myName);
+    pending = null; $('mine').classList.remove('on'); $('rankEnd').textContent = '랭킹';
+    toast(`등록 완료! 현재 ${j.rank}위 (최고 ${j.best}단)`);
+    track('score_submit', {score: j.score, rank: j.rank});
+    myRank = j.rank;
+    loadBoard();
+  } catch (e) { $('lbMsg').textContent = '네트워크 오류, 다시 시도해주세요'; }
+  finally { $('submit').disabled = false; }
+}
+$('submit').onclick = submitScore;
+
+for (const b of [$('boxR'), $('boxA')]) b.insertAdjacentHTML('beforeend', BOW);
+// 입력: 인트로=상자 뜯기, 게임=떨어뜨리기, 완성 후=장식 달기
+stage.addEventListener('pointerdown', e => {
+  if (e.target.closest('button') || e.target.closest('a')) return;
+  if (phase === 'intro'){ if (e.target.closest('.box')) start(); return; }
+  if (phase === 'play'){ e.preventDefault(); drop(); return; }
+  if (phase === 'done'){
+    const r = stage.getBoundingClientRect();
+    const [wx, wy] = toWorld((e.clientX - r.left) / scale, (e.clientY - r.top) / scale);
+    const top = rows[rows.length - 1];
+    if (wy < top.y - 20 || wy > BASE_Y + 15) return;
+    const rr0 = rowNear(wy);
+    if (Math.abs(wx - rr0.x) > rr0.w / 2 + 25) return;
+    addOrnament(wx, wy);
+  }
+});
+addEventListener('keydown', e => {
+  if (e.code !== 'Space' && e.code !== 'Enter') return;
+  e.preventDefault();
+  if (phase === 'intro') start(); else if (phase === 'play') drop();
+});
+const VIEW = window.__TREE__;
+if (VIEW){
+  // 공유 링크로 들어온 경우: 그 트리 보여주기
+  phase = 'view';
+  stage.style.display = 'none';
+  $('vimg').src = `/apps/pepero-tree/t/${VIEW.id}.jpg`;
+  $('vs').innerHTML = `빼빼로 트리 <b>${VIEW.score}단</b>`;
+  $('view').classList.add('on');
+  $('vrank').onclick = openBoard;
+  track('tree_view', {score: VIEW.score});
+} else if (AUTO){ botMiss = 22 + ((Math.random() * 8) | 0); setTimeout(start, 300); }
+updateScore();
+</script>
+</body>
+</html>
