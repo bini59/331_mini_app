@@ -2,22 +2,32 @@
   color-scheme: light dark;
   --bg: #f8fafc;
   --surface: #ffffff;
+  --input-bg: #f8fafc;
   --border: #e2e8f0;
   --text: #0f172a;
   --muted: #475569;
   --accent: #4f46e5;
   --accent-hover: #4338ca;
+  --ok-bg: #ecfdf5;
+  --ok-text: #047857;
+  --err-bg: #fef2f2;
+  --err-text: #b91c1c;
 }
 
 @media (prefers-color-scheme: dark) {
   :root {
     --bg: #0b1120;
     --surface: #111827;
+    --input-bg: #0f172a;
     --border: #1f2937;
     --text: #f8fafc;
     --muted: #94a3b8;
     --accent: #818cf8;
     --accent-hover: #6366f1;
+    --ok-bg: rgba(16, 185, 129, 0.16);
+    --ok-text: #34d399;
+    --err-bg: rgba(239, 68, 68, 0.16);
+    --err-text: #f87171;
   }
 }
 
@@ -63,16 +73,79 @@ h1 {
   font-size: 1.75rem;
 }
 
+h2 {
+  margin: 0;
+  font-size: 1.05rem;
+}
+
 .lead {
   margin: 0 0 24px;
   color: var(--muted);
 }
 
-.counter {
+.section {
+  padding-top: 20px;
+  margin-top: 20px;
+  border-top: 1px solid var(--border);
+}
+
+.section-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 12px;
+}
+
+.status {
+  font-size: 0.78rem;
+  font-weight: 600;
+  padding: 3px 10px;
+  border-radius: 999px;
+  color: var(--muted);
+  background: var(--input-bg);
+  border: 1px solid var(--border);
+}
+
+.status-ok {
+  background: var(--ok-bg);
+  color: var(--ok-text);
+  border-color: transparent;
+}
+
+.status-error {
+  background: var(--err-bg);
+  color: var(--err-text);
+  border-color: transparent;
+}
+
+.updated-at {
+  font-size: 0.8rem;
+  color: var(--muted);
+}
+
+.counter,
+.actions {
   display: flex;
   align-items: center;
   gap: 12px;
-  margin-bottom: 20px;
+}
+
+textarea {
+  width: 100%;
+  padding: 12px;
+  margin-bottom: 12px;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  background: var(--input-bg);
+  color: var(--text);
+  font: inherit;
+  resize: vertical;
+}
+
+textarea:focus {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
 }
 
 button {
@@ -87,8 +160,14 @@ button {
   color: #ffffff;
 }
 
-button:hover {
+button:hover:not(:disabled) {
   background: var(--accent-hover);
+}
+
+button:disabled,
+textarea:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
 }
 
 button.secondary {
@@ -97,12 +176,13 @@ button.secondary {
   border: 1px solid var(--border);
 }
 
-button.secondary:hover {
+button.secondary:hover:not(:disabled) {
   color: var(--text);
   background: transparent;
 }
 
 .meta {
+  margin: 24px 0 0;
   font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
   font-size: 0.85rem;
   color: var(--muted);

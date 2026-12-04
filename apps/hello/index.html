@@ -12,43 +12,187 @@
       <section class="panel">
         <h1>👋 Hello Mini App</h1>
         <p class="lead">
-          <code>app.bini59.dev</code> 미니앱 플랫폼이 정상적으로 동작하고 있습니다.
+          <code>app.bini59.dev</code> 미니앱 플랫폼과 SQLite KV 저장소가 정상적으로 동작하고 있습니다.
         </p>
-        <div class="counter">
-          <button id="inc-btn" type="button">클릭: <span id="count">0</span></button>
-          <button id="reset-btn" class="secondary" type="button">초기화</button>
+
+        <div class="section">
+          <div class="section-header">
+            <h2>공유 카운터</h2>
+            <span id="kv-status" class="status">불러오는 중...</span>
+          </div>
+          <div class="counter">
+            <button id="inc-btn" type="button" disabled>클릭: <span id="count">0</span></button>
+            <button id="reset-btn" class="secondary" type="button" disabled>초기화</button>
+          </div>
         </div>
+
+        <div class="section">
+          <div class="section-header">
+            <h2>영속 메모</h2>
+            <span id="memo-updated" class="updated-at"></span>
+          </div>
+          <textarea
+            id="memo-input"
+            rows="4"
+            placeholder="여기에 메모를 남기고 저장하면 서버 SQLite(/data/miniapp.db)에 영속화됩니다."
+            disabled
+          ></textarea>
+          <div class="actions">
+            <button id="save-memo-btn" type="button" disabled>메모 저장</button>
+            <button id="clear-memo-btn" class="secondary" type="button" disabled>메모 삭제</button>
+          </div>
+        </div>
+
         <p class="meta">현재 경로: <span id="current-path"></span></p>
       </section>
     </main>
     <script>
-      const STORAGE_KEY = "app:hello:count";
+      const KV_BASE = "/api/apps/hello/kv";
       const countEl = document.getElementById("count");
       const pathEl = document.getElementById("current-path");
+      const statusEl = document.getElementById("kv-status");
+      const memoUpdatedEl = document.getElementById("memo-updated");
+      const memoInput = document.getElementById("memo-input");
       const incBtn = document.getElementById("inc-btn");
       const resetBtn = document.getElementById("reset-btn");
+      const saveMemoBtn = document.getElementById("save-memo-btn");
+      const clearMemoBtn = document.getElementById("clear-memo-btn");
 
-      let count = Number(localStorage.getItem(STORAGE_KEY) || "0");
-      if (!Number.isFinite(count)) count = 0;
+      let count = 0;
+      let memo = "";
+      let memoUpdatedAt = null;
+      let busy = false;
+
+      function formatTime(ts) {
+        if (!ts) return "";
+        try {
+          return "최근 저장: " + new Date(ts).toLocaleString("ko-KR");
+        } catch {
+          return "";
+        }
+      }
+
+      function setControlsDisabled(disabled) {
+        incBtn.disabled = disabled;
+        resetBtn.disabled = disabled;
+        memoInput.disabled = disabled;
+        saveMemoBtn.disabled = disabled;
+        clearMemoBtn.disabled = disabled;
+      }
+
+      function setStatus(text, kind = "normal") {
+        statusEl.textContent = text;
+        statusEl.className = "status" + (kind === "error" ? " status-error" : kind === "ok" ? " status-ok" : "");
+      }
 
       function render() {
         countEl.textContent = String(count);
+        memoUpdatedEl.textContent = formatTime(memoUpdatedAt);
         pathEl.textContent = window.location.pathname;
       }
 
+      async function putKv(key, value) {
+        const res = await fetch(`${KV_BASE}/${encodeURIComponent(key)}`, {
+          method: "PUT",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ value }),
+        });
+        if (!res.ok) {
+          throw new Error(`HTTP ${res.status}`);
+        }
+        return res.json();
+      }
+
+      async function deleteKv(key) {
+        const res = await fetch(`${KV_BASE}/${encodeURIComponent(key)}`, {
+          method: "DELETE",
+        });
+        if (!res.ok && res.status !== 404) {
+          throw new Error(`HTTP ${res.status}`);
+        }
+      }
+
+      async function loadInitial() {
+        setControlsDisabled(true);
+        setStatus("KV 불러오는 중...");
+        try {
+          const res = await fetch(KV_BASE, { cache: "no-store" });
+          if (!res.ok) {
+            throw new Error(`HTTP ${res.status}`);
+          }
+          const data = await res.json();
+          const items = Array.isArray(data.items) ? data.items : [];
+          for (const item of items) {
+            if (item.key === "count" && typeof item.value === "number" && Number.isFinite(item.value)) {
+              count = item.value;
+            } else if (item.key === "memo" && typeof item.value === "string") {
+              memo = item.value;
+              memoUpdatedAt = item.updatedAt ?? null;
+            }
+          }
+          memoInput.value = memo;
+          render();
+          setStatus("SQLite 동기화됨", "ok");
+          setControlsDisabled(false);
+        } catch (err) {
+          console.error(err);
+          setStatus("KV 불러오기 실패 (새로고침해 주세요)", "error");
+        }
+      }
+
+      async function runAction(action, okMessage) {
+        if (busy) return;
+        busy = true;
+        setControlsDisabled(true);
+        setStatus("저장 중...");
+        try {
+          await action();
+          render();
+          setStatus(okMessage, "ok");
+        } catch (err) {
+          console.error(err);
+          setStatus("저장 실패", "error");
+        } finally {
+          busy = false;
+          setControlsDisabled(false);
+        }
+      }
+
       incBtn.addEventListener("click", () => {
-        count += 1;
-        localStorage.setItem(STORAGE_KEY, String(count));
-        render();
+        void runAction(async () => {
+          const next = count + 1;
+          const saved = await putKv("count", next);
+          count = typeof saved.value === "number" ? saved.value : next;
+        }, "카운터 저장됨");
       });
 
       resetBtn.addEventListener("click", () => {
-        count = 0;
-        localStorage.setItem(STORAGE_KEY, "0");
-        render();
+        void runAction(async () => {
+          await deleteKv("count");
+          count = 0;
+        }, "카운터 초기화됨");
+      });
+
+      saveMemoBtn.addEventListener("click", () => {
+        void runAction(async () => {
+          const text = memoInput.value;
+          const saved = await putKv("memo", text);
+          memo = typeof saved.value === "string" ? saved.value : text;
+          memoUpdatedAt = saved.updatedAt ?? Date.now();
+        }, "메모 저장됨");
+      });
+
+      clearMemoBtn.addEventListener("click", () => {
+        void runAction(async () => {
+          await deleteKv("memo");
+          memo = "";
+          memoUpdatedAt = null;
+          memoInput.value = "";
+        }, "메모 삭제됨");
       });
 
       render();
+      void loadInitial();
     </script>
   </body>
 </html>
