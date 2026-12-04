@@ -1,0 +1,526 @@
+import fs from "node:fs";
+import http, { type IncomingMessage, type Server, type ServerResponse } from "node:http";
+import path from "node:path";
+import { pathToFileURL } from "node:url";
+import { loadApps, renderHubHtml, resolveAppFile, type RegisteredApp } from "./apps.js";
+import {
+  isValidKvKey,
+  KvInvalidKeyError,
+  KvStore,
+  KvValueTooLargeError,
+  MAX_KV_VALUE_BYTES,
+} from "./kv.js";
+
+const MAX_KV_REQUEST_BODY_BYTES = MAX_KV_VALUE_BYTES + 64 * 1024;
+
+export interface ServerConfig {
+  port: number;
+  dataDir: string;
+  appsDir?: string;
+}
+
+export interface AppRegistry {
+  apps: RegisteredApp[];
+  byName: Map<string, RegisteredApp>;
+}
+
+export function createAppRegistry(appsDir: string): AppRegistry {
+  const apps = loadApps(appsDir);
+  return {
+    apps,
+    byName: new Map(apps.map((app) => [app.manifest.name, app])),
+  };
+}
+
+export function loadConfig(env: NodeJS.ProcessEnv = process.env): ServerConfig {
+  const rawPort = env.PORT?.trim();
+  const parsedPort = rawPort ? Number(rawPort) : 3000;
+  if (!Number.isInteger(parsedPort) || parsedPort < 0 || parsedPort > 65535) {
+    throw new Error(`Invalid PORT value: "${rawPort}"`);
+  }
+
+  const dataDir = env.DATA_DIR?.trim() || "/data";
+  const appsDir = env.APPS_DIR?.trim();
+
+  return appsDir
+    ? { port: parsedPort, dataDir, appsDir }
+    : { port: parsedPort, dataDir };
+}
+
+function sendJson(
+  res: ServerResponse,
+  statusCode: number,
+  payload: unknown,
+  headOnly = false,
+  extraHeaders?: Record<string, string>,
+): void {
+  const body = JSON.stringify(payload);
+  res.writeHead(statusCode, {
+    "Content-Type": "application/json; charset=utf-8",
+    "Content-Length": Buffer.byteLength(body),
+    "X-Content-Type-Options": "nosniff",
+    ...extraHeaders,
+  });
+  res.end(headOnly ? undefined : body);
+}
+
+function sendHtml(
+  res: ServerResponse,
+  statusCode: number,
+  html: string,
+  headOnly = false,
+): void {
+  res.writeHead(statusCode, {
+    "Content-Type": "text/html; charset=utf-8",
+    "Content-Length": Buffer.byteLength(html),
+    "X-Content-Type-Options": "nosniff",
+  });
+  res.end(headOnly ? undefined : html);
+}
+
+function sendRedirect(res: ServerResponse, location: string): void {
+  res.writeHead(302, {
+    Location: location,
+    "Content-Length": 0,
+  });
+  res.end();
+}
+
+function checkRawAppsPath(rawUrl: string): "ok" | "bad_request" | "forbidden" {
+  const pathOnly = rawUrl.split(/[?#]/, 1)[0] ?? "";
+  if (!pathOnly.startsWith("/apps/")) return "ok";
+
+  if (
+    pathOnly.includes("\0") ||
+    pathOnly.includes("\\") ||
+    pathOnly.split("/").some((segment) => segment === "..")
+  ) {
+    return "forbidden";
+  }
+
+  let decoded: string;
+  try {
+    decoded = decodeURIComponent(pathOnly);
+  } catch {
+    return "bad_request";
+  }
+
+  if (
+    decoded.includes("\0") ||
+    decoded.includes("\\") ||
+    decoded.split("/").some((segment) => segment === "..")
+  ) {
+    return "forbidden";
+  }
+
+  return "ok";
+}
+
+type ReadBodyResult =
+  | { status: "ok"; text: string }
+  | { status: "too_large" }
+  | { status: "error" };
+
+function readRequestBody(req: IncomingMessage, maxBytes: number): Promise<ReadBodyResult> {
+  return new Promise((resolve) => {
+    const chunks: Buffer[] = [];
+    let totalBytes = 0;
+    let settled = false;
+
+    const finish = (result: ReadBodyResult) => {
+      if (settled) return;
+      settled = true;
+      resolve(result);
+    };
+
+    const onData = (chunk: Buffer | string) => {
+      const buf = typeof chunk === "string" ? Buffer.from(chunk, "utf8") : chunk;
+      totalBytes += buf.byteLength;
+      if (totalBytes > maxBytes) {
+        chunks.length = 0;
+        req.off("data", onData);
+        req.pause();
+        finish({ status: "too_large" });
+        return;
+      }
+      chunks.push(buf);
+    };
+
+    req.on("data", onData);
+
+    req.on("end", () => {
+      finish({ status: "ok", text: Buffer.concat(chunks).toString("utf8") });
+    });
+
+    req.on("error", () => {
+      finish({ status: "error" });
+    });
+
+    req.on("aborted", () => {
+      finish({ status: "error" });
+    });
+  });
+}
+
+function handleKvRequest(
+  req: IncomingMessage,
+  res: ServerResponse,
+  pathname: string,
+  method: string,
+  headOnly: boolean,
+  registry: AppRegistry,
+  kvStore?: KvStore,
+): boolean {
+  if (!pathname.startsWith("/api/apps/")) {
+    return false;
+  }
+
+  const rest = pathname.slice("/api/apps/".length);
+  const segments = rest.split("/");
+  if (segments.length < 2 || segments[1] !== "kv") {
+    return false;
+  }
+
+  const noStore = { "Cache-Control": "no-store" };
+
+  let appName: string;
+  try {
+    appName = decodeURIComponent(segments[0] ?? "");
+  } catch {
+    sendJson(res, 400, { error: "Bad Request" }, headOnly, noStore);
+    return true;
+  }
+
+  if (!appName || appName.startsWith("_") || !registry.byName.has(appName)) {
+    sendJson(res, 404, { error: "App not found" }, headOnly, noStore);
+    return true;
+  }
+
+  if (!kvStore) {
+    sendJson(res, 503, { error: "KV store unavailable" }, headOnly, noStore);
+    return true;
+  }
+
+  // Collection endpoint: /api/apps/:name/kv
+  if (segments.length === 2) {
+    if (method === "GET" || method === "HEAD") {
+      try {
+        const items = kvStore.list(appName);
+        sendJson(res, 200, { app: appName, items }, headOnly, noStore);
+      } catch (err) {
+        console.error("[miniapp] KV list failed:", err);
+        sendJson(res, 500, { error: "Internal Server Error" }, headOnly, noStore);
+      }
+      return true;
+    }
+    sendJson(res, 405, { error: "Method Not Allowed" }, headOnly, {
+      ...noStore,
+      Allow: "GET, HEAD",
+    });
+    return true;
+  }
+
+  // Item endpoint: /api/apps/:name/kv/:key (must be exactly 3 segments)
+  if (segments.length !== 3) {
+    sendJson(res, 400, { error: "Invalid key" }, headOnly, noStore);
+    return true;
+  }
+
+  let key: string;
+  try {
+    key = decodeURIComponent(segments[2] ?? "");
+  } catch {
+    sendJson(res, 400, { error: "Invalid key encoding" }, headOnly, noStore);
+    return true;
+  }
+
+  if (!isValidKvKey(key)) {
+    sendJson(res, 400, { error: "Invalid key" }, headOnly, noStore);
+    return true;
+  }
+
+  if (method === "GET" || method === "HEAD") {
+    try {
+      const entry = kvStore.get(appName, key);
+      if (!entry) {
+        sendJson(res, 404, { error: "Key not found" }, headOnly, noStore);
+        return true;
+      }
+      sendJson(res, 200, entry, headOnly, noStore);
+    } catch (err) {
+      console.error("[miniapp] KV read failed:", err);
+      sendJson(res, 500, { error: "Internal Server Error" }, headOnly, noStore);
+    }
+    return true;
+  }
+
+  if (method === "DELETE") {
+    try {
+      const deleted = kvStore.delete(appName, key);
+      if (!deleted) {
+        sendJson(res, 404, { error: "Key not found" }, headOnly, noStore);
+        return true;
+      }
+      sendJson(res, 200, { key, deleted: true }, headOnly, noStore);
+    } catch (err) {
+      console.error("[miniapp] KV delete failed:", err);
+      sendJson(res, 500, { error: "Internal Server Error" }, headOnly, noStore);
+    }
+    return true;
+  }
+
+  if (method === "PUT") {
+    const contentLengthHeader = req.headers["content-length"];
+    if (contentLengthHeader !== undefined) {
+      const declaredLength = Number(contentLengthHeader);
+      if (Number.isFinite(declaredLength) && declaredLength > MAX_KV_REQUEST_BODY_BYTES) {
+        req.pause();
+        sendJson(
+          res,
+          413,
+          { error: `Value exceeds maximum size of ${MAX_KV_VALUE_BYTES} bytes` },
+          false,
+          { ...noStore, Connection: "close" },
+        );
+        return true;
+      }
+    }
+
+    void readRequestBody(req, MAX_KV_REQUEST_BODY_BYTES).then((bodyResult) => {
+      if (res.writableEnded) return;
+      if (bodyResult.status === "too_large") {
+        sendJson(
+          res,
+          413,
+          { error: `Value exceeds maximum size of ${MAX_KV_VALUE_BYTES} bytes` },
+          false,
+          { ...noStore, Connection: "close" },
+        );
+        return;
+      }
+      if (bodyResult.status === "error") {
+        sendJson(res, 400, { error: "Failed to read request body" }, false, noStore);
+        return;
+      }
+
+      let parsed: unknown;
+      try {
+        parsed = JSON.parse(bodyResult.text);
+      } catch {
+        sendJson(res, 400, { error: "Invalid JSON body" }, false, noStore);
+        return;
+      }
+
+      if (
+        !parsed ||
+        typeof parsed !== "object" ||
+        Array.isArray(parsed) ||
+        !Object.prototype.hasOwnProperty.call(parsed, "value")
+      ) {
+        sendJson(
+          res,
+          400,
+          { error: "Request body must be a JSON object with a 'value' field" },
+          false,
+          noStore,
+        );
+        return;
+      }
+
+      const value = (parsed as Record<string, unknown>).value;
+      try {
+        const entry = kvStore.set(appName, key, value);
+        sendJson(res, 200, entry, false, noStore);
+      } catch (err) {
+        if (err instanceof KvValueTooLargeError) {
+          sendJson(res, 413, { error: err.message }, false, noStore);
+          return;
+        }
+        if (err instanceof KvInvalidKeyError) {
+          sendJson(res, 400, { error: err.message }, false, noStore);
+          return;
+        }
+        console.error("[miniapp] KV write failed:", err);
+        sendJson(res, 500, { error: "Internal Server Error" }, false, noStore);
+      }
+    });
+    return true;
+  }
+
+  sendJson(res, 405, { error: "Method Not Allowed" }, headOnly, {
+    ...noStore,
+    Allow: "GET, HEAD, PUT, DELETE",
+  });
+  return true;
+}
+
+export function handleRequest(
+  req: IncomingMessage,
+  res: ServerResponse,
+  registry: AppRegistry = { apps: [], byName: new Map() },
+  kvStore?: KvStore,
+): void {
+  const method = req.method ?? "GET";
+  const isReadMethod = method === "GET" || method === "HEAD";
+  const headOnly = method === "HEAD";
+  const rawUrl = req.url ?? "/";
+
+  const rawPathStatus = checkRawAppsPath(rawUrl);
+  if (rawPathStatus === "forbidden") {
+    sendJson(res, 403, { error: "Forbidden" }, headOnly);
+    return;
+  }
+  if (rawPathStatus === "bad_request") {
+    sendJson(res, 400, { error: "Bad Request" }, headOnly);
+    return;
+  }
+
+  let url: URL;
+  try {
+    url = new URL(rawUrl, "http://localhost");
+  } catch {
+    sendJson(res, 400, { error: "Bad Request" }, headOnly);
+    return;
+  }
+
+  const pathname = url.pathname;
+
+  if (pathname === "/healthz" && isReadMethod) {
+    sendJson(res, 200, { ok: true }, headOnly);
+    return;
+  }
+
+  if (pathname === "/" && isReadMethod) {
+    sendRedirect(res, "/apps");
+    return;
+  }
+
+  if (pathname === "/apps/" && isReadMethod) {
+    sendRedirect(res, "/apps");
+    return;
+  }
+
+  if (pathname === "/apps" && isReadMethod) {
+    const html = renderHubHtml(registry.apps.map((app) => app.manifest));
+    sendHtml(res, 200, html, headOnly);
+    return;
+  }
+
+  if (pathname === "/api/apps" && isReadMethod) {
+    sendJson(
+      res,
+      200,
+      { apps: registry.apps.map((app) => app.manifest) },
+      headOnly,
+    );
+    return;
+  }
+
+  if (handleKvRequest(req, res, pathname, method, headOnly, registry, kvStore)) {
+    return;
+  }
+
+  if (pathname.startsWith("/apps/") && isReadMethod) {
+    const rest = pathname.slice("/apps/".length);
+    const slashIndex = rest.indexOf("/");
+
+    if (slashIndex === -1) {
+      const appName = rest;
+      if (appName.startsWith("_") || !registry.byName.has(appName)) {
+        sendJson(res, 404, { error: "Not Found" }, headOnly);
+        return;
+      }
+      sendRedirect(res, `/apps/${appName}/${url.search}`);
+      return;
+    }
+
+    const appName = rest.slice(0, slashIndex);
+    const subpath = rest.slice(slashIndex + 1);
+    const app = appName.startsWith("_") ? undefined : registry.byName.get(appName);
+    if (!app) {
+      sendJson(res, 404, { error: "Not Found" }, headOnly);
+      return;
+    }
+
+    const resolved = resolveAppFile(app.rootDir, subpath);
+    if (resolved.status === "bad_request") {
+      sendJson(res, 400, { error: "Bad Request" }, headOnly);
+      return;
+    }
+    if (resolved.status === "forbidden") {
+      sendJson(res, 403, { error: "Forbidden" }, headOnly);
+      return;
+    }
+    if (resolved.status === "not_found") {
+      sendJson(res, 404, { error: "Not Found" }, headOnly);
+      return;
+    }
+
+    fs.promises
+      .readFile(resolved.filePath)
+      .then((content) => {
+        res.writeHead(200, {
+          "Content-Type": resolved.contentType,
+          "Content-Length": content.byteLength,
+          "X-Content-Type-Options": "nosniff",
+        });
+        res.end(headOnly ? undefined : content);
+      })
+      .catch(() => {
+        if (!res.headersSent) {
+          sendJson(res, 404, { error: "Not Found" }, headOnly);
+        } else {
+          res.end();
+        }
+      });
+    return;
+  }
+
+  sendJson(res, 404, { error: "Not Found" }, headOnly);
+}
+
+export function createServer(config: ServerConfig = loadConfig()): Server {
+  const appsDir = path.resolve(config.appsDir ?? path.join(process.cwd(), "apps"));
+  const registry = createAppRegistry(appsDir);
+  const kvStore = new KvStore(config.dataDir);
+
+  const server = http.createServer((req, res) => {
+    handleRequest(req, res, registry, kvStore);
+  });
+
+  server.on("close", () => {
+    kvStore.close();
+  });
+
+  return server;
+}
+
+function isMainModule(): boolean {
+  const entry = process.argv[1];
+  if (!entry) return false;
+  return import.meta.url === pathToFileURL(entry).href;
+}
+
+if (isMainModule()) {
+  const config = loadConfig();
+  const server = createServer(config);
+
+  server.listen(config.port, "0.0.0.0", () => {
+    console.log(
+      `[miniapp] listening on http://0.0.0.0:${config.port} (DATA_DIR=${config.dataDir})`,
+    );
+  });
+
+  let shuttingDown = false;
+  const shutdown = (signal: string) => {
+    if (shuttingDown) return;
+    shuttingDown = true;
+    console.log(`[miniapp] received ${signal}, shutting down...`);
+    server.close(() => {
+      process.exit(0);
+    });
+  };
+
+  process.on("SIGINT", () => shutdown("SIGINT"));
+  process.on("SIGTERM", () => shutdown("SIGTERM"));
+}
