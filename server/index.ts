@@ -3,6 +3,12 @@ import http, { type IncomingMessage, type Server, type ServerResponse } from "no
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { loadApps, renderHubHtml, resolveAppFile, type RegisteredApp } from "./apps.js";
+import {
+  DEFAULT_PEPERO_TREE_SITE,
+  handlePeperoTreeRequest,
+  PeperoTreeStore,
+  type PeperoTreeOptions,
+} from "./apps/pepero-tree.js";
 import { handleYtGrowthRequest, type YtGrowthOptions } from "./apps/yt-growth.js";
 import {
   isValidKvKey,
@@ -19,6 +25,8 @@ export interface ServerConfig {
   dataDir: string;
   appsDir?: string;
   ytGrowthIngestToken?: string;
+  peperoTreeSite?: string;
+  peperoTreeNow?: () => number;
 }
 
 export interface AppRegistry {
@@ -44,6 +52,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): ServerConfig {
   const dataDir = env.DATA_DIR?.trim() || "/data";
   const appsDir = env.APPS_DIR?.trim();
   const ytGrowthIngestToken = env.YT_GROWTH_INGEST_TOKEN || env.INGEST_TOKEN;
+  const peperoTreeSite = env.PEPERO_TREE_SITE?.trim();
 
   const config: ServerConfig = { port: parsedPort, dataDir };
   if (appsDir) {
@@ -51,6 +60,9 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): ServerConfig {
   }
   if (ytGrowthIngestToken) {
     config.ytGrowthIngestToken = ytGrowthIngestToken;
+  }
+  if (peperoTreeSite) {
+    config.peperoTreeSite = peperoTreeSite;
   }
   return config;
 }
@@ -368,6 +380,7 @@ export function handleRequest(
   registry: AppRegistry = { apps: [], byName: new Map() },
   kvStore?: KvStore,
   ytGrowthOptions?: YtGrowthOptions,
+  peperoTreeOptions?: PeperoTreeOptions,
 ): void {
   const method = req.method ?? "GET";
   const isReadMethod = method === "GET" || method === "HEAD";
@@ -428,6 +441,13 @@ export function handleRequest(
   if (
     ytGrowthOptions &&
     handleYtGrowthRequest(req, res, pathname, method, headOnly, ytGrowthOptions)
+  ) {
+    return;
+  }
+
+  if (
+    peperoTreeOptions &&
+    handlePeperoTreeRequest(req, res, url, method, headOnly, peperoTreeOptions)
   ) {
     return;
   }
@@ -499,6 +519,7 @@ export function createServer(config: ServerConfig = loadConfig()): Server {
   const appsDir = path.resolve(config.appsDir ?? path.join(process.cwd(), "apps"));
   const registry = createAppRegistry(appsDir);
   const kvStore = new KvStore(config.dataDir);
+  const peperoTreeStore = new PeperoTreeStore(config.dataDir, config.peperoTreeNow);
   const ytGrowthOptions: YtGrowthOptions = {
     dataDir: config.dataDir,
     getIngestToken:
@@ -506,13 +527,22 @@ export function createServer(config: ServerConfig = loadConfig()): Server {
         ? () => config.ytGrowthIngestToken
         : () => process.env.YT_GROWTH_INGEST_TOKEN || process.env.INGEST_TOKEN,
   };
+  const peperoTreeOptions: PeperoTreeOptions = {
+    store: peperoTreeStore,
+    appDir: registry.byName.get("pepero-tree")?.rootDir ?? path.join(appsDir, "pepero-tree"),
+    getSite:
+      config.peperoTreeSite !== undefined
+        ? () => config.peperoTreeSite!
+        : () => process.env.PEPERO_TREE_SITE || DEFAULT_PEPERO_TREE_SITE,
+  };
 
   const server = http.createServer((req, res) => {
-    handleRequest(req, res, registry, kvStore, ytGrowthOptions);
+    handleRequest(req, res, registry, kvStore, ytGrowthOptions, peperoTreeOptions);
   });
 
   server.on("close", () => {
     kvStore.close();
+    peperoTreeStore.close();
   });
 
   return server;
