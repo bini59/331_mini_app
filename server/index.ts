@@ -9,6 +9,7 @@ import {
   PeperoTreeStore,
   type PeperoTreeOptions,
 } from "./apps/pepero-tree.js";
+import { handleVarchiveCardRequest } from "./apps/varchive-card.js";
 import { handleYtGrowthRequest, type YtGrowthOptions } from "./apps/yt-growth.js";
 import {
   isValidKvKey,
@@ -104,6 +105,32 @@ function sendRedirect(res: ServerResponse, location: string): void {
     "Content-Length": 0,
   });
   res.end();
+}
+
+/**
+ * Parses a single `bytes=` Range header (Safari needs 206 responses to play <video>).
+ * Returns null when absent/unsupported (serve the full file), "unsatisfiable" for 416.
+ */
+export function parseByteRange(
+  header: string | undefined,
+  total: number,
+): { start: number; end: number } | "unsatisfiable" | null {
+  if (!header) return null;
+  const m = /^bytes=(\d*)-(\d*)$/.exec(header.trim());
+  if (!m || (m[1] === "" && m[2] === "")) return null;
+  let start: number;
+  let end: number;
+  if (m[1] === "") {
+    const suffix = Number(m[2]);
+    if (suffix === 0) return "unsatisfiable";
+    start = Math.max(0, total - suffix);
+    end = total - 1;
+  } else {
+    start = Number(m[1]);
+    end = m[2] === "" ? total - 1 : Math.min(Number(m[2]), total - 1);
+  }
+  if (start >= total || start > end) return "unsatisfiable";
+  return { start, end };
 }
 
 function checkRawAppsPath(rawUrl: string): "ok" | "bad_request" | "forbidden" {
@@ -452,6 +479,10 @@ export function handleRequest(
     return;
   }
 
+  if (handleVarchiveCardRequest(res, pathname, method, headOnly)) {
+    return;
+  }
+
   if (handleKvRequest(req, res, pathname, method, headOnly, registry, kvStore)) {
     return;
   }
@@ -495,9 +526,29 @@ export function handleRequest(
     fs.promises
       .readFile(resolved.filePath)
       .then((content) => {
+        const total = content.byteLength;
+        const range = parseByteRange(req.headers.range, total);
+        if (range === "unsatisfiable") {
+          res.writeHead(416, { "Content-Range": `bytes */${total}`, "Content-Length": 0 });
+          res.end();
+          return;
+        }
+        if (range) {
+          const body = content.subarray(range.start, range.end + 1);
+          res.writeHead(206, {
+            "Content-Type": resolved.contentType,
+            "Content-Length": body.byteLength,
+            "Content-Range": `bytes ${range.start}-${range.end}/${total}`,
+            "Accept-Ranges": "bytes",
+            "X-Content-Type-Options": "nosniff",
+          });
+          res.end(headOnly ? undefined : body);
+          return;
+        }
         res.writeHead(200, {
           "Content-Type": resolved.contentType,
-          "Content-Length": content.byteLength,
+          "Content-Length": total,
+          "Accept-Ranges": "bytes",
           "X-Content-Type-Options": "nosniff",
         });
         res.end(headOnly ? undefined : content);
