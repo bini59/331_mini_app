@@ -1,19 +1,6 @@
 <!doctype html>
 <html lang="ko">
 <head>
-<!-- Google Analytics (pepero-tree, G-JVGYB25B25). ?auto(테스트 봇)일 땐 안 보냄 -->
-<script>
-  window.dataLayer = window.dataLayer || [];
-  function gtag(){dataLayer.push(arguments);}
-  if (!/[?&]auto\b/.test(location.search)) {
-    var gs = document.createElement('script'); gs.async = true;
-    gs.src = 'https://www.googletagmanager.com/gtag/js?id=G-JVGYB25B25';
-    document.head.appendChild(gs);
-    gtag('js', new Date());
-    gtag('config', 'G-JVGYB25B25');
-  }
-  function track(name, params){ try { gtag('event', name, params || {}); } catch (e) {} }
-</script>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover,user-scalable=no">
 <title>빼빼로 트리 쌓기</title>
@@ -253,6 +240,7 @@
 </div>
 
 <script>
+const track = (name, params) => window.miniapp?.track(name, params);
 const $ = id => document.getElementById(id);
 const stage = $('stage'), world = $('world'), tree = $('tree'), deco = $('deco'), garland = $('garland');
 const W = 400, H = 830;

@@ -40,6 +40,13 @@
 - 미니앱 내부에 자체 로그인, 회원가입, 세션/비밀번호 관리를 구현하지 않습니다.
 - 인증이 필요한 앱(`visibility: "private"`)과 보호된 API는 321 SSO(`auth.bini59.dev`, 쿠키 도메인 `.bini59.dev`)에 인증을 위임합니다.
 
+### Analytics (GA4 공통 주입)
+- 서버(`GA4_MEASUREMENT_ID` 설정 시)가 모든 HTML 응답(`<head>` 바로 뒤)에 GA4 로더(`app_name` 맞춤 측정기준 포함)와 `window.miniapp.track(name, params)`를 자동 주입합니다. 미니앱 HTML에 `gtag` 스니펫을 직접 넣지 마세요.
+- 커스텀 이벤트 전송은 `window.miniapp?.track(name, params)`만 사용합니다. 플랫폼이 `app_name`을 자동으로 실어 보내며, GA 비활성 환경이나 `?auto` 쿼리(테스트 봇)에서는 에러 없이 no-op으로 동작합니다.
+- 이벤트 이름은 반드시 `snake_case`를 사용하고, 이름·이메일·전화번호 등 개인정보(PII)를 파라미터에 절대 포함하지 마세요.
+- 핵심 이벤트는 앱당 2~4개 수준을 권장합니다 (예: 주요 액션 시작/완료/전환).
+- 제외(opt-out): `manifest.json`에 `"analytics": false`를 넣으면 주입하지 않습니다. `visibility: "private"` 앱은 기본 제외되며, 명시적으로 `"analytics": true`를 지정한 경우에만 주입합니다.
+
 ## 3. Oracle k3s 운영 및 CI/CD 제약
 
 ### 런타임 계약

@@ -2,6 +2,7 @@ import fs from "node:fs";
 import http, { type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
+import { injectAnalytics, isHtmlContentType, shouldInjectAnalytics } from "./analytics.js";
 import { loadApps, renderHubHtml, resolveAppFile, type RegisteredApp } from "./apps.js";
 import {
   DEFAULT_PEPERO_TREE_SITE,
@@ -27,6 +28,7 @@ export interface ServerConfig {
   ytGrowthIngestToken?: string;
   peperoTreeSite?: string;
   peperoTreeNow?: () => number;
+  ga4MeasurementId?: string;
 }
 
 export interface AppRegistry {
@@ -53,6 +55,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): ServerConfig {
   const appsDir = env.APPS_DIR?.trim();
   const ytGrowthIngestToken = env.YT_GROWTH_INGEST_TOKEN || env.INGEST_TOKEN;
   const peperoTreeSite = env.PEPERO_TREE_SITE?.trim();
+  const ga4MeasurementId = env.GA4_MEASUREMENT_ID?.trim();
 
   const config: ServerConfig = { port: parsedPort, dataDir };
   if (appsDir) {
@@ -63,6 +66,9 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): ServerConfig {
   }
   if (peperoTreeSite) {
     config.peperoTreeSite = peperoTreeSite;
+  }
+  if (ga4MeasurementId) {
+    config.ga4MeasurementId = ga4MeasurementId;
   }
   return config;
 }
@@ -381,6 +387,7 @@ export function handleRequest(
   kvStore?: KvStore,
   ytGrowthOptions?: YtGrowthOptions,
   peperoTreeOptions?: PeperoTreeOptions,
+  ga4MeasurementId?: string,
 ): void {
   const method = req.method ?? "GET";
   const isReadMethod = method === "GET" || method === "HEAD";
@@ -423,7 +430,11 @@ export function handleRequest(
   }
 
   if (pathname === "/apps" && isReadMethod) {
-    const html = renderHubHtml(registry.apps.map((app) => app.manifest));
+    const rawHtml = renderHubHtml(registry.apps.map((app) => app.manifest));
+    const html = injectAnalytics(rawHtml, {
+      measurementId: ga4MeasurementId,
+      appName: "hub",
+    });
     sendHtml(res, 200, html, headOnly);
     return;
   }
@@ -495,12 +506,24 @@ export function handleRequest(
     fs.promises
       .readFile(resolved.filePath)
       .then((content) => {
+        let body: Buffer = content;
+        if (
+          ga4MeasurementId?.trim() &&
+          isHtmlContentType(resolved.contentType) &&
+          shouldInjectAnalytics(app.manifest)
+        ) {
+          const injected = injectAnalytics(content.toString("utf8"), {
+            measurementId: ga4MeasurementId,
+            appName: app.manifest.name,
+          });
+          body = Buffer.from(injected, "utf8");
+        }
         res.writeHead(200, {
           "Content-Type": resolved.contentType,
-          "Content-Length": content.byteLength,
+          "Content-Length": body.byteLength,
           "X-Content-Type-Options": "nosniff",
         });
-        res.end(headOnly ? undefined : content);
+        res.end(headOnly ? undefined : body);
       })
       .catch(() => {
         if (!res.headersSent) {
@@ -527,17 +550,29 @@ export function createServer(config: ServerConfig = loadConfig()): Server {
         ? () => config.ytGrowthIngestToken
         : () => process.env.YT_GROWTH_INGEST_TOKEN || process.env.INGEST_TOKEN,
   };
+  const ga4MeasurementId = config.ga4MeasurementId?.trim() || undefined;
+  const peperoTreeApp = registry.byName.get("pepero-tree");
   const peperoTreeOptions: PeperoTreeOptions = {
     store: peperoTreeStore,
-    appDir: registry.byName.get("pepero-tree")?.rootDir ?? path.join(appsDir, "pepero-tree"),
+    appDir: peperoTreeApp?.rootDir ?? path.join(appsDir, "pepero-tree"),
     getSite:
       config.peperoTreeSite !== undefined
         ? () => config.peperoTreeSite!
         : () => process.env.PEPERO_TREE_SITE || DEFAULT_PEPERO_TREE_SITE,
+    ga4MeasurementId,
+    analyticsEnabled: peperoTreeApp ? shouldInjectAnalytics(peperoTreeApp.manifest) : true,
   };
 
   const server = http.createServer((req, res) => {
-    handleRequest(req, res, registry, kvStore, ytGrowthOptions, peperoTreeOptions);
+    handleRequest(
+      req,
+      res,
+      registry,
+      kvStore,
+      ytGrowthOptions,
+      peperoTreeOptions,
+      ga4MeasurementId,
+    );
   });
 
   server.on("close", () => {
