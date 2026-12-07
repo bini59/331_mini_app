@@ -1,0 +1,7 @@
+{
+  "name": "varchive-card",
+  "title": "V-Archive 티어 카드",
+  "description": "V-ARCHIVE 닉네임으로 DJMAX 티어 카드를 만들고 PNG/GIF로 저장",
+  "icon": "🎴",
+  "visibility": "public"
+}
