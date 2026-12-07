@@ -23,6 +23,10 @@ const KV_URL = "/api/apps/yumemita-call/kv/guide";
 const PROGRESS_STORAGE_KEY = "app:yumemita-call:progress";
 const DEFAULT_SONGS_URL = "./default-songs.json";
 
+function track(name, params) {
+  window.miniapp?.track(name, params);
+}
+
 const state = {
   defaultGuide: null,
   guide: null,
@@ -263,6 +267,7 @@ function renderCommonVideo() {
     title: common.title,
     playerState: state.commonVideoPlayer,
     onPlay: () => {
+      track("video_play", { song_id: "common" });
       state.commonVideoPlayer = {
         active: true,
         startSeconds: null,
@@ -278,6 +283,7 @@ function renderCommonVideo() {
     activeStartSeconds: state.commonVideoPlayer.startSeconds,
     isPlayerActive: state.commonVideoPlayer.active,
     onSelectTimestamp: (sec) => {
+      track("timestamp_jump", { song_id: "common", seconds: sec });
       state.commonVideoPlayer = {
         active: true,
         startSeconds: sec,
@@ -819,6 +825,7 @@ function createSongCard(song) {
     saveProgressToStorage();
     card.classList.toggle("is-learned", checkbox.checked);
     renderProgress();
+    track("song_check", { song_id: song.id, tier: song.tier, checked: checkbox.checked });
   });
   learnedLabel.append(checkbox, createEl("span", { text: "익힘 완료" }));
 
@@ -908,6 +915,7 @@ function createSongCard(song) {
       title: `${song.titleJa} (${activeVideo.label})`,
       playerState: vState,
       onPlay: () => {
+        track("video_play", { song_id: song.id });
         state.songVideoState.set(song.id, {
           tabIndex: vState.tabIndex,
           active: true,
@@ -924,6 +932,7 @@ function createSongCard(song) {
       activeStartSeconds: vState.startSeconds,
       isPlayerActive: vState.active,
       onSelectTimestamp: (sec) => {
+        track("timestamp_jump", { song_id: song.id, seconds: sec });
         state.songVideoState.set(song.id, {
           tabIndex: vState.tabIndex,
           active: true,
@@ -1151,6 +1160,9 @@ function bindEvents() {
     const btn = e.target.closest(".tier-tab");
     if (!btn) return;
     const tier = btn.getAttribute("data-tier") || "ALL";
+    if (tier !== state.activeTier) {
+      track("tier_filter", { tier });
+    }
     state.activeTier = tier;
     renderControls();
     renderSongList();
