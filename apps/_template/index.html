@@ -43,5 +43,12 @@
         <li><code>localStorage</code> 키는 <code>app:&lt;name&gt;:</code> 접두사를 사용합니다.</li>
       </ul>
     </main>
+    <!--
+      Analytics: 플랫폼(GA4_MEASUREMENT_ID 설정 시)이 gtag.js와 window.miniapp.track을 자동 주입합니다.
+      앱에 gtag 스니펫을 직접 넣지 말고, 필요한 핵심 이벤트(2~4개, snake_case, PII 금지)만 아래처럼 호출하세요.
+      <script>
+        window.miniapp?.track("example_action", { target: "button" });
+      </script>
+    -->
   </body>
 </html>

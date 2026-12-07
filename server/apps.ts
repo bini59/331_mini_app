@@ -9,6 +9,7 @@ export interface AppManifest {
   description: string;
   icon: string;
   visibility: AppVisibility;
+  analytics?: boolean;
 }
 
 export interface RegisteredApp {
@@ -58,7 +59,7 @@ function parseManifest(raw: unknown, expectedDirName: string): AppManifest | nul
   }
 
   const record = raw as Record<string, unknown>;
-  const { name, title, description, icon, visibility } = record;
+  const { name, title, description, icon, visibility, analytics } = record;
 
   if (!isNonEmptyString(name) || name !== expectedDirName || !APP_NAME_RE.test(name)) {
     return null;
@@ -75,14 +76,21 @@ function parseManifest(raw: unknown, expectedDirName: string): AppManifest | nul
   if (visibility !== "public" && visibility !== "private") {
     return null;
   }
+  if (analytics !== undefined && typeof analytics !== "boolean") {
+    return null;
+  }
 
-  return {
+  const manifest: AppManifest = {
     name,
     title: title.trim(),
     description: description.trim(),
     icon: icon.trim(),
     visibility,
   };
+  if (analytics !== undefined) {
+    manifest.analytics = analytics;
+  }
+  return manifest;
 }
 
 export function loadApps(appsDir: string): RegisteredApp[] {
@@ -289,7 +297,7 @@ ${apps
     const href = `/apps/${encodeURIComponent(app.name)}/`;
     const badgeClass = app.visibility === "private" ? "badge badge-private" : "badge badge-public";
     const badgeLabel = app.visibility === "private" ? "Private" : "Public";
-    return `          <a class="card" href="${href}">
+    return `          <a class="card" href="${href}" data-app-name="${escapeHtml(app.name)}">
             <div class="card-header">
               <span class="icon" aria-hidden="true">${escapeHtml(app.icon)}</span>
               <span class="${badgeClass}">${badgeLabel}</span>
@@ -462,6 +470,14 @@ ${apps
       </header>
       ${cardsHtml}
     </main>
+    <script>
+      document.addEventListener("click", (e) => {
+        const target = e.target instanceof Element ? e.target : null;
+        const card = target?.closest("a.card[data-app-name]");
+        if (!card) return;
+        window.miniapp?.track("hub_open_app", { target_app: card.dataset.appName });
+      });
+    </script>
   </body>
 </html>
 `;

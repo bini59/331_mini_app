@@ -3,6 +3,7 @@ import fs from "node:fs";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import path from "node:path";
 import { DatabaseSync, type StatementSync } from "node:sqlite";
+import { injectAnalytics } from "../analytics.js";
 
 export const DEFAULT_PEPERO_TREE_SITE = "https://app.bini59.dev/apps/pepero-tree";
 export const MAX_SCORE = 150;
@@ -61,6 +62,8 @@ export interface PeperoTreeOptions {
   store: PeperoTreeStore;
   appDir: string;
   getSite?: () => string;
+  ga4MeasurementId?: string;
+  analyticsEnabled?: boolean;
 }
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
@@ -730,7 +733,14 @@ export function handlePeperoTreeRequest(
       .readFile(indexPath, "utf8")
       .then((doc) => {
         if (res.writableEnded) return;
-        const html = renderSharePageHtml(doc, getNormalizedSite(options), tid, score);
+        const rendered = renderSharePageHtml(doc, getNormalizedSite(options), tid, score);
+        const html =
+          options.analyticsEnabled === false
+            ? rendered
+            : injectAnalytics(rendered, {
+                measurementId: options.ga4MeasurementId,
+                appName: "pepero-tree",
+              });
         res.writeHead(200, {
           "Content-Type": "text/html; charset=utf-8",
           "Content-Length": Buffer.byteLength(html, "utf8"),
