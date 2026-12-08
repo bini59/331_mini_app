@@ -1,0 +1,7 @@
+{
+  "name": "lexical-editor",
+  "title": "Lexical 에디터",
+  "description": "HTML Import/Export와 커스텀 이미지 노드를 지원하는 Lexical 리치 텍스트 에디터",
+  "icon": "📝",
+  "visibility": "public"
+}
