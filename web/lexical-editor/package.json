@@ -1,0 +1,33 @@
+{
+  "name": "lexical-editor",
+  "version": "1.0.0",
+  "description": "Lexical Editor React Example with HTML Import/Export",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build",
+    "preview": "vite preview"
+  },
+  "dependencies": {
+    "@lexical/html": "^0.37.0",
+    "@lexical/list": "0.37.0",
+    "@lexical/react": "^0.37.0",
+    "@lexical/rich-text": "0.37.0",
+    "@lexical/selection": "0.37.0",
+    "@lexical/utils": "^0.37.0",
+    "@tailwindcss/vite": "^4.1.15",
+    "lexical": "^0.37.0",
+    "react": "^18.2.0",
+    "react-dom": "^18.2.0"
+  },
+  "devDependencies": {
+    "@types/react": "^18.2.0",
+    "@types/react-dom": "^18.2.0",
+    "@vitejs/plugin-react": "^4.0.0",
+    "daisyui": "^5.3.8",
+    "tailwindcss": "^4.1.15",
+    "vite": "^5.0.0"
+  },
+  "packageManager": "pnpm@10.34.7"
+}
