@@ -1,0 +1,7 @@
+{
+  "name": "girl-map",
+  "title": "성지순례 기록",
+  "description": "작품 속 장소를 걷고, 체크하고, 기록하는 모바일 지도",
+  "icon": "📍",
+  "visibility": "public"
+}

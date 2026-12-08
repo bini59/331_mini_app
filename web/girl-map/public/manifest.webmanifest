@@ -1,0 +1,25 @@
+{
+  "name": "걸맵 성지순례 기록",
+  "short_name": "걸맵",
+  "description": "작품 속 장소를 걷고, 체크하고, 기록하는 모바일 지도",
+  "id": "/apps/girl-map/",
+  "start_url": "/apps/girl-map/",
+  "scope": "/apps/girl-map/",
+  "display": "standalone",
+  "background_color": "#f7f8fa",
+  "theme_color": "#171923",
+  "icons": [
+    {
+      "src": "https://static.bini59.dev/logo/logo-256.png",
+      "sizes": "256x256",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "https://static.bini59.dev/logo/logo-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any maskable"
+    }
+  ]
+}
