@@ -10,7 +10,7 @@ function fakeRes() {
   out.done = new Promise((r) => (resolve = r));
   const res = {
     headersSent: false,
-    writeHead(status: number, headers: Record<string, unknown>) {
+    writeHead(this: { headersSent: boolean }, status: number, headers: Record<string, unknown>) {
       out.status = status;
       out.headers = headers;
       this.headersSent = true;
