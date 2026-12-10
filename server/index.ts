@@ -5,6 +5,11 @@ import { pathToFileURL } from "node:url";
 import { injectAnalytics, isHtmlContentType, shouldInjectAnalytics } from "./analytics.js";
 import { loadApps, renderHubHtml, resolveAppFile, type RegisteredApp } from "./apps.js";
 import {
+  handleN2cAdsRequest,
+  N2cAdsService,
+  type FetchLike as N2cAdsFetchLike,
+} from "./apps/n2c-ads.js";
+import {
   DEFAULT_PEPERO_TREE_SITE,
   handlePeperoTreeRequest,
   PeperoTreeStore,
@@ -30,6 +35,13 @@ export interface ServerConfig {
   peperoTreeSite?: string;
   peperoTreeNow?: () => number;
   ga4MeasurementId?: string;
+  n2cMetaAccessToken?: string;
+  n2cMetaAdAccountId?: string;
+  n2cClarityToken?: string;
+  startN2cAdsScheduler?: boolean;
+  n2cAdsFetch?: N2cAdsFetchLike;
+  n2cAdsNow?: () => number;
+  n2cAdsRefreshCooldownMs?: number;
 }
 
 export interface AppRegistry {
@@ -57,6 +69,9 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): ServerConfig {
   const ytGrowthIngestToken = env.YT_GROWTH_INGEST_TOKEN || env.INGEST_TOKEN;
   const peperoTreeSite = env.PEPERO_TREE_SITE?.trim();
   const ga4MeasurementId = env.GA4_MEASUREMENT_ID?.trim();
+  const n2cMetaAccessToken = env.N2C_META_ACCESS_TOKEN?.trim();
+  const n2cMetaAdAccountId = env.N2C_META_AD_ACCOUNT_ID?.trim();
+  const n2cClarityToken = env.N2C_CLARITY_TOKEN?.trim();
 
   const config: ServerConfig = { port: parsedPort, dataDir };
   if (appsDir) {
@@ -70,6 +85,15 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): ServerConfig {
   }
   if (ga4MeasurementId) {
     config.ga4MeasurementId = ga4MeasurementId;
+  }
+  if (n2cMetaAccessToken) {
+    config.n2cMetaAccessToken = n2cMetaAccessToken;
+  }
+  if (n2cMetaAdAccountId) {
+    config.n2cMetaAdAccountId = n2cMetaAdAccountId;
+  }
+  if (n2cClarityToken) {
+    config.n2cClarityToken = n2cClarityToken;
   }
   return config;
 }
@@ -415,6 +439,7 @@ export function handleRequest(
   ytGrowthOptions?: YtGrowthOptions,
   peperoTreeOptions?: PeperoTreeOptions,
   ga4MeasurementId?: string,
+  n2cAdsService?: N2cAdsService,
 ): void {
   const method = req.method ?? "GET";
   const isReadMethod = method === "GET" || method === "HEAD";
@@ -491,6 +516,13 @@ export function handleRequest(
   }
 
   if (handleVarchiveCardRequest(res, pathname, method, headOnly)) {
+    return;
+  }
+
+  if (
+    n2cAdsService &&
+    handleN2cAdsRequest(req, res, pathname, method, headOnly, n2cAdsService)
+  ) {
     return;
   }
 
@@ -614,6 +646,20 @@ export function createServer(config: ServerConfig = loadConfig()): Server {
     analyticsEnabled: peperoTreeApp ? shouldInjectAnalytics(peperoTreeApp.manifest) : true,
   };
 
+  const n2cAdsService = new N2cAdsService({
+    dataDir: config.dataDir,
+    metaAccessToken: config.n2cMetaAccessToken,
+    metaAdAccountId: config.n2cMetaAdAccountId,
+    clarityToken: config.n2cClarityToken,
+    fetchImpl: config.n2cAdsFetch,
+    now: config.n2cAdsNow,
+    refreshCooldownMs: config.n2cAdsRefreshCooldownMs,
+  });
+
+  if (config.startN2cAdsScheduler === true) {
+    n2cAdsService.startScheduler();
+  }
+
   const server = http.createServer((req, res) => {
     handleRequest(
       req,
@@ -623,10 +669,12 @@ export function createServer(config: ServerConfig = loadConfig()): Server {
       ytGrowthOptions,
       peperoTreeOptions,
       ga4MeasurementId,
+      n2cAdsService,
     );
   });
 
   server.on("close", () => {
+    n2cAdsService.stopScheduler();
     kvStore.close();
     peperoTreeStore.close();
   });
@@ -642,7 +690,7 @@ function isMainModule(): boolean {
 
 if (isMainModule()) {
   const config = loadConfig();
-  const server = createServer(config);
+  const server = createServer({ ...config, startN2cAdsScheduler: true });
 
   server.listen(config.port, "0.0.0.0", () => {
     console.log(
