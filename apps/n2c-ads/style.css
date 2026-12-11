@@ -802,3 +802,67 @@ tbody tr.row-highlight td:first-child {
   font-size: 0.72rem;
   color: var(--muted);
 }
+
+/* Clarity Status Banner & Empty Meta */
+.clarity-status-banner {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 12px 16px;
+  margin-bottom: 12px;
+  border-radius: 12px;
+  border: 1px solid transparent;
+  font-size: 0.85rem;
+}
+
+.clarity-status-banner.is-error {
+  background: var(--danger-bg);
+  border-color: var(--danger-border);
+  color: var(--danger);
+}
+
+.clarity-status-banner.is-warn {
+  background: var(--warn-bg);
+  border-color: var(--warn-border);
+  color: var(--warn);
+}
+
+.clarity-status-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px 10px;
+}
+
+.clarity-status-title {
+  font-weight: 700;
+}
+
+.clarity-status-cache {
+  font-size: 0.74rem;
+  font-weight: 600;
+  padding: 2px 8px;
+  border-radius: 999px;
+  border: 1px solid currentColor;
+  opacity: 0.9;
+}
+
+.clarity-status-error {
+  word-break: break-word;
+  opacity: 0.95;
+}
+
+.clarity-status-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 14px;
+  font-size: 0.78rem;
+  opacity: 0.92;
+}
+
+.empty-box-meta {
+  margin-top: 8px;
+  font-size: 0.8rem;
+  color: var(--muted);
+}

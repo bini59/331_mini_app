@@ -359,11 +359,12 @@
           message: `Clarity API가 429를 반환해 재시도를 중단했습니다. 다음 예정 슬롯: ${nextSlot}${hasCache ? " · 기존 캐시 데이터를 표시 중입니다." : ""}`,
         });
       } else if (s.clarity?.lastError) {
+        const nextSlot = formatKstDateTime(s.clarity.quota?.nextSlotAt, "다음 3시간 슬롯");
         const hasCache = Boolean(s.clarity.snapshot);
         alerts.push({
           kind: "error",
           title: "Clarity 수집 오류",
-          message: `${s.clarity.lastError}${hasCache ? " · 기존 캐시 데이터를 유지해 표시합니다." : ""}`,
+          message: `${s.clarity.lastError} · 다음 예정 슬롯: ${nextSlot}${hasCache ? " · 기존 캐시 데이터를 유지해 표시합니다." : ""}`,
         });
       }
 
@@ -975,6 +976,26 @@
     const snap = clarity?.snapshot;
     const quota = clarity?.quota;
 
+    const isRateLimited = Boolean(quota?.rateLimited);
+    const lastError = clarity?.lastError ? String(clarity.lastError) : "";
+    const hasFailure = isRateLimited || Boolean(lastError);
+    const nextSlotText = quota?.nextSlotAt ? formatKstDateTime(quota.nextSlotAt, "") : "";
+    const lastAttemptText = clarity?.lastAttemptAt ? formatKstDateTime(clarity.lastAttemptAt, "") : "";
+
+    const statusBannerHtml = hasFailure
+      ? `<div class="clarity-status-banner ${isRateLimited ? "is-warn" : "is-error"}" role="status">
+          <div class="clarity-status-head">
+            <span class="clarity-status-title">${isRateLimited ? "Clarity 일시 제한 (HTTP 429)" : "최근 Clarity 수집 실패"}</span>
+            ${snap ? `<span class="clarity-status-cache">기존 캐시 스냅샷 표시 중</span>` : ""}
+          </div>
+          <div class="clarity-status-error">${escapeHtml(lastError || "Clarity API가 429를 반환해 다음 3시간 슬롯까지 대기 중입니다.")}</div>
+          <div class="clarity-status-meta">
+            <span>마지막 시도: <strong class="num">${escapeHtml(lastAttemptText || "기록 없음")}</strong></span>
+            <span>다음 수집 예정: <strong class="num">${escapeHtml(nextSlotText || "다음 3시간 슬롯")}</strong></span>
+          </div>
+        </div>`
+      : "";
+
     const badgesHtml = `
       <div class="section-meta">
         <span class="badge badge-info">UTC 기준 최근 24시간</span>
@@ -983,12 +1004,20 @@
     `;
 
     if (!snap) {
+      const nextSlotEmptyHtml =
+        !hasFailure && nextSlotText
+          ? `<div class="empty-box-meta">다음 수집 예정: <strong class="num">${escapeHtml(nextSlotText)}</strong></div>`
+          : "";
       el.innerHTML = `
         <div class="section-header">
           <h2 class="section-title">MS Clarity 유입 분석</h2>
           ${badgesHtml}
         </div>
-        <div class="empty-box">아직 수집된 MS Clarity 스냅샷이 없습니다.</div>
+        ${statusBannerHtml}
+        <div class="empty-box">
+          <div>아직 수집된 MS Clarity 스냅샷이 없습니다.</div>
+          ${nextSlotEmptyHtml}
+        </div>
       `;
       return;
     }
@@ -1049,6 +1078,8 @@
         <h2 class="section-title">MS Clarity 유입 분석</h2>
         ${badgesHtml}
       </div>
+
+      ${statusBannerHtml}
 
       <div class="card">
         <div class="card-head">
