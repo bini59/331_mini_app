@@ -411,7 +411,7 @@ function renderHubTile(app: AppManifest, authenticated: boolean): string {
     : "";
   return `<li class="min-w-0">
           <a href="${href}" data-app-name="${escapeHtml(app.name)}"${lockedAttr} aria-label="${escapeHtml(label)}" class="flex h-full flex-col items-center rounded-xl px-1.5 pt-3 pb-2.5 text-center text-fg no-underline transition-colors hover:bg-panel hover:no-underline sm:px-2${isLocked ? " opacity-50" : ""}">
-            <span class="relative grid size-[68px] flex-none place-items-center rounded-[20px] border border-line bg-panel-2 text-[34px] leading-none sm:size-[76px] sm:text-[38px]" aria-hidden="true">${escapeHtml(app.icon)}${lockBadge}</span>
+            <span data-hub-icon class="relative grid size-[68px] flex-none place-items-center rounded-[20px] border border-line bg-panel-2 text-[34px] leading-none sm:size-[76px] sm:text-[38px]" aria-hidden="true">${escapeHtml(app.icon)}${lockBadge}</span>
             <span class="mt-2.5 w-full truncate text-[13.5px] font-semibold tracking-[-0.01em] sm:text-[14px]">${escapeHtml(app.title)}</span>
             <span class="mt-0.5 line-clamp-2 w-full text-[12px] leading-snug text-fg-3 sm:text-[12.5px]" data-hub-desc>${escapeHtml(app.description)}</span>
           </a>
@@ -424,7 +424,7 @@ const HUB_SCRIPT = `(() => {
   const readRecent = () => {
     try {
       const v = JSON.parse(localStorage.getItem(KEY) || "[]");
-      return Array.isArray(v) ? v.filter((n) => typeof n === "string") : [];
+      return Array.isArray(v) ? [...new Set(v.filter((n) => typeof n === "string"))] : [];
     } catch (e) {
       return [];
     }
@@ -477,7 +477,7 @@ export function renderHubHtml(apps: AppManifest[], options: RenderHubOptions = {
         </div>`
       : `<section data-hub-recent hidden class="mb-4 border-b border-line pb-4">
           <h2 class="mx-1.5 mt-0 mb-1 text-[12px] font-semibold text-fg-3">최근 사용</h2>
-          <ul data-hub-recent-list class="m-0 grid list-none grid-cols-4 gap-x-2 p-0 sm:gap-x-3 lg:grid-cols-5 [&_[data-hub-desc]]:hidden"></ul>
+          <ul data-hub-recent-list class="m-0 grid list-none grid-cols-4 gap-x-2 p-0 sm:gap-x-3 lg:grid-cols-5 [&_[data-hub-desc]]:hidden max-sm:[&_[data-hub-icon]]:size-14 max-sm:[&_[data-hub-icon]]:text-[28px]"></ul>
         </section>
         <h2 class="sr-only">미니앱</h2>
         <ul data-hub-grid class="m-0 list-none p-0 ${GRID_COLS}">

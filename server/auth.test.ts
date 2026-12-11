@@ -641,6 +641,7 @@ describe("private app & API 321 SSO protection", () => {
       const hubPubAnon = await fetch(`${srvPubOnly.baseUrl}/apps`);
       assert.equal(hubPubAnon.status, 200);
       assert.equal(hubPubAnon.headers.get("cache-control"), null);
+      assert.equal(hubPubAnon.headers.get("vary"), "Cookie");
       assert.ok((await hubPubAnon.text()).includes('data-hub-account="login"'));
       assert.equal(pubOnlyVerifyCalls, 0);
 

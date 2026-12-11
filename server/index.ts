@@ -863,9 +863,11 @@ export function handleRequest(
     const hasSession = authConfig !== null && extractSidCookies(req.headers.cookie).length > 0;
     if (!hasPrivateApps && !hasSession) {
       // 사용자별 내용이 없는 공개 허브: 인증 호출 없이 렌더 (캐시 헤더도 기존과 동일).
+      // 쿠키가 있으면 개인화(no-store)되므로 공유 캐시가 이 응답을 쿠키 있는 요청에 재사용하지 않게 한다.
       renderHub(
         entries.map((entry) => entry.manifest),
         null,
+        { Vary: "Cookie" },
       );
       return;
     }
