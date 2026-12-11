@@ -1,9 +1,10 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { AppShell, Badge, Button, Card, Chip, Input, ThemeToggle, type NavItem } from '@bini59/design'
+import { AppShell, Badge, Button, Chip, Input, ThemeToggle, type NavItem } from '@bini59/design'
 import {
   ApiError,
   fetchApps,
   fetchMe,
+  logout,
   resetAccess,
   updateAccess,
   type AdminApp,
@@ -11,11 +12,12 @@ import {
   type AppVisibility,
 } from './api'
 
-const NAV: NavItem[] = [
+const navItems = (appCount: number | null): NavItem[] => [
   {
     id: 'apps',
     label: '앱 목록',
     href: '/admin/',
+    badge: appCount === null ? undefined : <Badge tone="accent">{appCount}</Badge>,
     icon: (
       <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
         <rect x="3" y="3" width="7" height="7" rx="1.5" />
@@ -120,14 +122,14 @@ function EmailChipsInput({
                 aria-label={`${email} 삭제`}
                 title="클릭해서 삭제"
               >
-                <span className="font-mono font-medium">{email}</span>
+                <span>{email}</span>
                 <span aria-hidden>×</span>
               </Chip>
             </li>
           ))}
         </ul>
       ) : (
-        <p className="m-0 text-[12px] text-fg-3">허용 이메일이 없습니다. 관리자(admin)만 접근할 수 있습니다.</p>
+        <p className="m-0 text-xs text-fg-3">허용 이메일이 없습니다. 관리자(admin)만 접근할 수 있습니다.</p>
       )}
       <Input
         aria-label={`${appName} 허용 이메일 추가`}
@@ -227,28 +229,31 @@ function AppAccessRow({
     }
   }
 
+  const updatedAt = app.accessOverride
+    ? `${new Date(app.accessOverride.updatedAt).toLocaleString('ko-KR')}${app.accessOverride.updatedBy ? ` · ${app.accessOverride.updatedBy}` : ''}`
+    : null
+
   return (
-    <li data-app-name={app.name} className="grid gap-3 border-b border-line px-4 py-4 last:border-b-0">
-      <div className="flex flex-wrap items-start gap-3">
-        <span className="text-xl leading-none" aria-hidden>{app.icon}</span>
-        <div className="min-w-0 flex-1">
-          <div className="flex flex-wrap items-center gap-2">
-            <a href={`/apps/${encodeURIComponent(app.name)}/`} className="font-mono text-[13px] text-fg no-underline hover:underline">
+    <li data-app-name={app.name} className="grid gap-3 rounded-[13px] bg-panel-2 px-3.5 py-3">
+      <div className="flex flex-col gap-3 sm:flex-row sm:items-start">
+        <div className="flex min-w-0 flex-1 items-start gap-3">
+          <span className="text-2xl leading-none" aria-hidden>{app.icon}</span>
+          <div className="min-w-0 flex-1">
+            <div className="flex flex-wrap items-center gap-2">
+              <a href={`/apps/${encodeURIComponent(app.name)}/`} className="text-sm font-semibold text-fg no-underline hover:underline">
+                {app.title}
+              </a>
+              {app.visibility === 'private' ? <Badge tone="warn">private</Badge> : <Badge tone="ok">public</Badge>}
+              {app.accessOverride && <Badge tone="accent">override</Badge>}
+            </div>
+            <div className="mt-1 text-xs text-fg-3">
               {app.name}
-            </a>
-            <span className="font-medium text-fg">{app.title}</span>
-            {app.visibility === 'private' ? <Badge tone="warn">private</Badge> : <Badge tone="ok">public</Badge>}
-            {app.accessOverride ? (
-              <Badge tone="accent" title={`manifest: ${app.manifestVisibility}`}>override</Badge>
-            ) : (
-              <Badge>manifest 기본값</Badge>
-            )}
-          </div>
-          {app.description && <div className="mt-0.5 text-[12px] text-fg-3">{app.description}</div>}
-          <div className="mt-1 font-mono text-[11.5px] text-fg-3">
-            {app.manifestPath} · manifest visibility: {app.manifestVisibility}
-            {app.accessOverride &&
-              ` · 수정 ${new Date(app.accessOverride.updatedAt).toLocaleString('ko-KR')}${app.accessOverride.updatedBy ? ` (${app.accessOverride.updatedBy})` : ''}`}
+              {app.description && ` · ${app.description}`}
+            </div>
+            <div className="mt-1 text-xs text-fg-3">
+              manifest 기본값 {app.manifestVisibility}
+              {updatedAt && ` · 수정 ${updatedAt}`}
+            </div>
           </div>
         </div>
         <div role="radiogroup" aria-label={`${app.name} 공개 여부`} className="flex gap-1.5">
@@ -261,59 +266,53 @@ function AppAccessRow({
               disabled={saving}
               onClick={() => setVisibility(value)}
             >
-              {value === 'public' ? '🌐 public' : '🔒 private'}
+              {value}
             </Chip>
           ))}
         </div>
       </div>
 
       {visibility === 'private' && (
-        <div className="sm:pl-8">
-          <EmailChipsInput
-            emails={emails}
-            onChange={setEmails}
-            draft={draft}
-            onDraftChange={setDraft}
-            error={draftError}
-            onError={setDraftError}
-            disabled={saving}
-            appName={app.name}
-          />
-        </div>
+        <EmailChipsInput
+          emails={emails}
+          onChange={setEmails}
+          draft={draft}
+          onDraftChange={setDraft}
+          error={draftError}
+          onError={setDraftError}
+          disabled={saving}
+          appName={app.name}
+        />
       )}
 
       {(dirty || app.accessOverride) && (
-      <div className="flex flex-wrap items-center justify-end gap-2">
-        {app.accessOverride && (
+        <div className="flex flex-wrap items-center justify-end gap-2">
+          {app.accessOverride && (
+            <Button
+              variant="ghost"
+              size="sm"
+              disabled={saving}
+              onClick={() => void run(() => resetAccess(app.name), `${app.name}: manifest 기본값(${app.manifestVisibility})으로 되돌렸습니다.`)}
+            >
+              manifest 기본값으로
+            </Button>
+          )}
+          {dirty && (
+            <Button size="sm" disabled={saving} onClick={() => resetForm(app)}>
+              취소
+            </Button>
+          )}
           <Button
-            variant="ghost"
+            variant="accent"
             size="sm"
-            disabled={saving}
-            onClick={() => void run(() => resetAccess(app.name), `${app.name}: manifest 기본값(${app.manifestVisibility})으로 되돌렸습니다.`)}
+            disabled={!dirty || saving}
+            // 입력창 blur 보다 먼저 처리해 클릭 한 번으로 저장되게 한다.
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={save}
           >
-            manifest 기본값으로
+            {saving ? '저장 중…' : '저장'}
           </Button>
-        )}
-        {dirty && (
-          <Button
-            size="sm"
-            disabled={saving}
-            onClick={() => resetForm(app)}
-          >
-            취소
-          </Button>
-        )}
-        <Button
-          variant="accent"
-          size="sm"
-          disabled={!dirty || saving}
-          // 입력창 blur 보다 먼저 처리해 클릭 한 번으로 저장되게 한다.
-          onMouseDown={(e) => e.preventDefault()}
-          onClick={save}
-        >
-          {saving ? '저장 중…' : '저장'}
-        </Button>
-      </div>
+        </div>
       )}
     </li>
   )
@@ -332,7 +331,7 @@ function AppsList({
     return <p className="m-0 text-sm text-fg-3">등록된 미니앱이 없습니다.</p>
   }
   return (
-    <ul className="-m-4 list-none p-0">
+    <ul className="m-0 grid list-none gap-2.5 p-0">
       {apps.map((app) => (
         <AppAccessRow key={app.name} app={app} onSaved={onSaved} notify={notify} />
       ))}
@@ -346,6 +345,7 @@ interface Toast {
   message: string
 }
 
+/** 디자인 시스템에 토스트가 없어 직접 그린다. 토큰 클래스(panel·shadow-panel·Badge tone)만 쓴다. */
 function Toasts({ toasts, onDismiss }: { toasts: Toast[]; onDismiss: (id: number) => void }) {
   return (
     <div aria-live="polite" className="pointer-events-none fixed right-4 bottom-4 z-50 grid w-[min(360px,calc(100vw-2rem))] gap-2">
@@ -353,13 +353,11 @@ function Toasts({ toasts, onDismiss }: { toasts: Toast[]; onDismiss: (id: number
         <div
           key={toast.id}
           role={toast.tone === 'danger' ? 'alert' : 'status'}
-          className={`pointer-events-auto flex items-start gap-2 rounded-lg border px-3.5 py-3 text-[13px] shadow-lg ${
-            toast.tone === 'ok' ? 'border-line bg-panel text-fg' : 'border-danger bg-panel text-danger'
-          }`}
+          className="pointer-events-auto flex items-start gap-2.5 rounded-[13px] bg-panel px-3.5 py-3 text-[13px] text-fg shadow-panel"
         >
-          <span aria-hidden>{toast.tone === 'ok' ? '✅' : '⚠️'}</span>
-          <span className="flex-1">{toast.message}</span>
-          <button type="button" aria-label="닫기" className="cursor-pointer border-0 bg-transparent text-fg-3" onClick={() => onDismiss(toast.id)}>
+          <Badge tone={toast.tone}>{toast.tone === 'ok' ? '완료' : '오류'}</Badge>
+          <span className="min-w-0 flex-1">{toast.message}</span>
+          <button type="button" aria-label="닫기" className="cursor-pointer border-0 bg-transparent p-0 text-fg-3 hover:text-fg" onClick={() => onDismiss(toast.id)}>
             ×
           </button>
         </div>
@@ -368,9 +366,20 @@ function Toasts({ toasts, onDismiss }: { toasts: Toast[]; onDismiss: (id: number
   )
 }
 
+function SummaryCard({ label, value, note, noteClass = 'text-fg-2' }: { label: string; value: number | null; note: string; noteClass?: string }) {
+  return (
+    <div className="rounded-[20px] bg-panel p-5 shadow-card">
+      <div className="text-xs font-medium text-fg-3">{label}</div>
+      <div className="mt-2 text-2xl font-bold tracking-tight text-fg">{value === null ? '—' : value.toLocaleString('ko-KR')}</div>
+      <div className={`mt-1 text-xs ${noteClass}`}>{note}</div>
+    </div>
+  )
+}
+
 export default function App() {
   const [state, setState] = useState<LoadState>({ status: 'loading' })
   const [me, setMe] = useState<AdminMe | null>(null)
+  const [meFailed, setMeFailed] = useState(false)
   const [toasts, setToasts] = useState<Toast[]>([])
   const toastSeq = useRef(0)
 
@@ -400,20 +409,34 @@ export default function App() {
       .catch((error: ApiError | Error) => !cancelled && setState({ status: 'error', error }))
     fetchMe()
       .then((value) => !cancelled && setMe(value))
-      .catch(() => {})
+      .catch(() => !cancelled && setMeFailed(true))
     return () => {
       cancelled = true
     }
   }, [])
 
-  const count = state.status === 'ready' ? state.apps.length : null
+  const onLogout = useCallback(() => {
+    logout()
+      .then((redirectTo) => window.location.assign(redirectTo))
+      .catch((error: Error) => notify({ tone: 'danger', message: `로그아웃 실패: ${error.message}` }))
+  }, [notify])
+
+  const apps = state.status === 'ready' ? state.apps : null
+  const total = apps?.length ?? null
+  const privateCount = apps ? apps.filter((a) => a.visibility === 'private').length : null
+  const emailTotal = apps ? apps.reduce((sum, a) => sum + a.allowedEmails.length, 0) : null
 
   return (
     <AppShell
       brand={{ mark: 'A', name: 'Mini App Admin', host: 'app.bini59.dev', href: '/admin/' }}
-      nav={NAV}
+      nav={navItems(total)}
       navLabel="관리"
       activeId="apps"
+      user={me}
+      // 로딩 중엔 넘기지 않는다 (user 없이 onLogout 만 있으면 톱바 빈 아바타·사이드바 로그아웃이 깜빡인다).
+      // /me 가 실패하면 프로필 없이 사이드바 로그아웃 버튼만이라도 남긴다.
+      onLogout={me || meFailed ? onLogout : undefined}
+      profilePlacement="sidebar"
       crumb={
         <>
           <span>Admin</span>
@@ -421,33 +444,46 @@ export default function App() {
           <strong>앱 목록</strong>
         </>
       }
-      topbarActions={
-        me ? (
-          <span className="flex items-center gap-2 text-[12.5px] text-fg-2">
-            <span className="hidden max-w-[220px] truncate sm:inline">{me.email ?? me.userId}</span>
-            <Badge tone="accent">{me.role ?? 'admin'}</Badge>
-          </span>
-        ) : null
+      sidebarFoot={
+        <>
+          <div className="flex items-center justify-between gap-2 rounded-[13px] bg-panel-2 px-3 py-2 text-xs text-fg-2">
+            <span>등록 앱</span>
+            <span className="flex gap-1">
+              <Badge tone="accent">{total ?? '—'}</Badge>
+              <Badge tone="warn">private {privateCount ?? '—'}</Badge>
+            </span>
+          </div>
+          <ThemeToggle />
+        </>
       }
-      sidebarFoot={<ThemeToggle />}
     >
       <div className="grid gap-4">
-        <div>
-          <h1 className="m-0 text-[22px] font-semibold tracking-[-0.02em] text-fg">등록된 앱</h1>
-          <p className="mt-1 mb-0 text-sm text-fg-3">
-            공개 여부와 private 앱 허용 이메일은 저장 즉시 반영됩니다 (manifest 기본값보다 우선){count !== null ? ` · ${count}개` : ''}
-          </p>
+        <div className="grid gap-4 sm:grid-cols-3">
+          <SummaryCard label="전체 앱" value={total} note={privateCount === null || total === null ? '불러오는 중' : `public ${total - privateCount}개`} />
+          <SummaryCard label="private 앱" value={privateCount} note="허용 이메일·admin 만 접근" noteClass="text-warn" />
+          <SummaryCard label="허용 이메일" value={emailTotal} note="앱별 허용 이메일 합계" />
         </div>
-        <Card title="앱 공개 여부 · 접근 허용">
-          {state.status === 'loading' && <p className="m-0 text-sm text-fg-3">불러오는 중…</p>}
-          {state.status === 'error' && (
-            <div className="flex flex-wrap items-center gap-3">
-              <p role="alert" className="m-0 text-sm text-danger">{errorMessage(state.error)}</p>
-              <Button onClick={() => window.location.reload()}>새로고침</Button>
+
+        <section className="rounded-[20px] bg-panel p-6 shadow-card" aria-labelledby="apps-heading">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <h2 id="apps-heading" className="m-0 text-base font-semibold text-fg">앱 공개 여부 · 접근 허용</h2>
+              <p className="mt-1 mb-0 text-xs text-fg-3">저장 즉시 반영되며 manifest 기본값보다 우선합니다.</p>
             </div>
-          )}
-          {state.status === 'ready' && <AppsList apps={state.apps} onSaved={onSaved} notify={notify} />}
-        </Card>
+            {state.status === 'ready' && <Badge tone="ok">{total}개 앱</Badge>}
+            {state.status === 'error' && <Badge tone="danger">오류</Badge>}
+          </div>
+          <div className="mt-4">
+            {state.status === 'loading' && <p className="m-0 text-sm text-fg-3">불러오는 중…</p>}
+            {state.status === 'error' && (
+              <div className="flex flex-wrap items-center gap-3">
+                <p role="alert" className="m-0 text-sm text-danger">{errorMessage(state.error)}</p>
+                <Button size="sm" onClick={() => window.location.reload()}>새로고침</Button>
+              </div>
+            )}
+            {state.status === 'ready' && <AppsList apps={state.apps} onSaved={onSaved} notify={notify} />}
+          </div>
+        </section>
       </div>
       <Toasts toasts={toasts} onDismiss={dismiss} />
     </AppShell>

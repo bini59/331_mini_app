@@ -23,11 +23,24 @@ export interface AuthConfig {
   ownerUserIds: ReadonlySet<string>;
 }
 
+/** 321 `/verify` 의 `membership` (321 contracts `Membership` 과 동일 형태). */
+export interface AuthMembership {
+  role: string;
+  status: string;
+  joinedAt: string;
+}
+
 /** 321 `/verify` 응답에서 뽑아낸 사용자 신원. 인가 판단(owner/admin) 전 단계. */
 export interface AuthIdentity {
   userId: string;
   email: string | null;
   emailVerified: boolean;
+  /** 321 표시 이름 (없으면 null) */
+  name: string | null;
+  /** 321 프로필 이미지 URL (없으면 null) */
+  avatarUrl: string | null;
+  /** 321 membership 원본 (role/status 가 문자열이 아니면 null) */
+  membership: AuthMembership | null;
   /** `membership.role` (멤버십이 없으면 null) */
   role: string | null;
   /** `membership.status` (멤버십이 없으면 null) */
@@ -52,6 +65,9 @@ export type AuthVerifyResult =
       email: string | null;
       emailVerified: boolean;
       role: string | null;
+      name: string | null;
+      avatarUrl: string | null;
+      membership: AuthMembership | null;
     }
   | { ok: false; status: 401; error: "login_required" }
   | { ok: false; status: 403; error: "access_denied" }
@@ -394,16 +410,28 @@ function parseIdentity(raw: unknown): AuthIdentity | null {
 
   let role: string | null = null;
   let membershipStatus: string | null = null;
+  let parsedMembership: AuthMembership | null = null;
   if (membership !== null && typeof membership === "object" && !Array.isArray(membership)) {
     const m = membership as Record<string, unknown>;
     role = typeof m.role === "string" ? m.role : null;
     membershipStatus = typeof m.status === "string" ? m.status : null;
+    if (role !== null && membershipStatus !== null) {
+      parsedMembership = {
+        role,
+        status: membershipStatus,
+        joinedAt: typeof m.joinedAt === "string" ? m.joinedAt : "",
+      };
+    }
   }
 
   return {
     userId,
     email: typeof email === "string" && email.length > 0 ? email : null,
     emailVerified: emailVerified === true,
+    name: typeof record.name === "string" && record.name.length > 0 ? record.name : null,
+    avatarUrl:
+      typeof record.avatarUrl === "string" && record.avatarUrl.length > 0 ? record.avatarUrl : null,
+    membership: parsedMembership,
     role,
     membershipStatus,
     name: typeof name === "string" && name.trim().length > 0 ? name.trim() : null,
@@ -468,7 +496,60 @@ export class AuthVerifier {
       email: identity.email,
       emailVerified: identity.emailVerified,
       role: identity.role,
+      name: identity.name,
+      avatarUrl: identity.avatarUrl,
+      membership: identity.membership,
     };
+  }
+
+  /**
+   * 요청 쿠키의 321 세션을 서버 간 호출로 폐기한다 (321 `POST /logout`).
+   * 321 은 app.bini59.dev 의 브라우저 교차 출처 호출을 받지 않으므로 서버가 대신 호출한다.
+   * `/logout` 의 double-submit CSRF 는 서버가 같은 임의 값을 쿠키·헤더로 보내 맞춘다 (Origin 없음).
+   * 세션이 없으면 아무것도 하지 않고 성공. 폐기한 sid 는 로컬 신원 캐시에서도 지운다.
+   */
+  async logout(
+    cookieHeader: string | string[] | undefined,
+  ): Promise<{ ok: true } | { ok: false; status: 503; error: "auth_not_configured" | "auth_unavailable" }> {
+    const config = this.config;
+    if (!config) {
+      return { ok: false, status: 503, error: "auth_not_configured" };
+    }
+    for (const sid of extractSidCookies(cookieHeader)) {
+      const sidHash = crypto.createHash("sha256").update(sid).digest("hex");
+      this.cache.delete(sidHash);
+      const csrf = crypto.randomBytes(16).toString("base64url");
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), this.timeoutMs);
+      try {
+        const res = await this.fetchImpl(
+          `${config.authOrigin}/logout?client_id=${encodeURIComponent(config.clientId)}`,
+          {
+            method: "POST",
+            redirect: "manual",
+            signal: controller.signal,
+            headers: {
+              Cookie: `sid=${sid}; csrf=${csrf}`,
+              "x-csrf-token": csrf,
+              Accept: "application/json",
+              "User-Agent": AUTH_USER_AGENT,
+            },
+          },
+        );
+        await cancelBody(res);
+        // 321 은 성공 시 302 (return_to 또는 포털) 로 응답한다.
+        if (res.status < 200 || res.status >= 400) {
+          return { ok: false, status: 503, error: "auth_unavailable" };
+        }
+        // 폐기 직전에 시작된 /verify 가 캐시를 다시 채웠을 수 있으므로 한 번 더 지운다.
+        this.cache.delete(sidHash);
+      } catch {
+        return { ok: false, status: 503, error: "auth_unavailable" };
+      } finally {
+        clearTimeout(timer);
+      }
+    }
+    return { ok: true };
   }
 
   /**

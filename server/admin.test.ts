@@ -27,7 +27,16 @@ const SESSIONS: Record<string, VerifyBody | number> = {
     userId: "admin-user",
     email: "admin@example.com",
     emailVerified: true,
-    membership: { role: "admin", status: "active" },
+    name: "Admin User",
+    avatarUrl: "https://avatars.example.com/admin.png",
+    membership: { role: "admin", status: "active", joinedAt: "2026-01-01T00:00:00.000Z" },
+  },
+  // 로그아웃 테스트 전용 (폐기되면 이후 /verify 가 401)
+  logout_admin_sid: {
+    userId: "admin-logout",
+    email: "logout@example.com",
+    emailVerified: true,
+    membership: { role: "admin", status: "active", joinedAt: "2026-01-01T00:00:00.000Z" },
   },
   member_sid: {
     userId: "member-user",
@@ -50,9 +59,30 @@ const SESSIONS: Record<string, VerifyBody | number> = {
   upstream_500_sid: 500,
 };
 
-const verifyFetch: AuthFetch = async (_url, init) => {
-  const cookie = new Headers(init.headers).get("cookie") ?? "";
+// 321 POST /logout 호출 기록 (sid, csrf 쿠키, x-csrf-token 헤더, URL)
+const LOGOUT_CALLS: { url: string; sid: string; csrfCookie: string | null; csrfHeader: string | null; origin: string | null }[] = [];
+const REVOKED = new Set<string>();
+const LOGOUT_FAIL_SIDS = new Set(["logout_fail_sid"]);
+
+const verifyFetch: AuthFetch = async (url, init) => {
+  const headers = new Headers(init.headers);
+  const cookie = headers.get("cookie") ?? "";
+  if (init.method === "POST" && new URL(url).pathname === "/logout") {
+    const jar = Object.fromEntries(cookie.split(/;\s*/).map((part) => part.split("=") as [string, string]));
+    const sid = jar.sid ?? "";
+    LOGOUT_CALLS.push({
+      url,
+      sid,
+      csrfCookie: jar.csrf ?? null,
+      csrfHeader: headers.get("x-csrf-token"),
+      origin: headers.get("origin"),
+    });
+    if (LOGOUT_FAIL_SIDS.has(sid)) return new Response(null, { status: 500 });
+    REVOKED.add(sid);
+    return new Response(null, { status: 302, headers: { Location: "https://auth.bini59.dev/client" } });
+  }
   const sid = cookie.replace(/^sid=/, "");
+  if (REVOKED.has(sid)) return new Response(null, { status: 401 });
   const session = SESSIONS[sid];
   if (session === undefined) return new Response(null, { status: 401 });
   if (typeof session === "number") return new Response(null, { status: session });
@@ -149,6 +179,9 @@ describe("AuthVerifier admin policy & identity", () => {
       email: "admin@example.com",
       emailVerified: true,
       role: "admin",
+      name: "Admin User",
+      avatarUrl: "https://avatars.example.com/admin.png",
+      membership: { role: "admin", status: "active", joinedAt: "2026-01-01T00:00:00.000Z" },
     });
     assert.equal(calls, 1);
 
@@ -177,6 +210,40 @@ describe("AuthVerifier admin policy & identity", () => {
     await verifier.verifyCookieHeader("sid=inactive_admin_sid", "admin");
     await verifier.verifyCookieHeader("sid=inactive_admin_sid", "admin");
     assert.equal(calls, before + 4);
+  });
+});
+
+describe("AuthVerifier.logout", () => {
+  it("drops an identity re-cached by a /verify that raced with the 321 logout", async () => {
+    let verifyCalls = 0;
+    let releaseLogout!: () => void;
+    const logoutGate = new Promise<void>((resolve) => (releaseLogout = resolve));
+    let logoutStarted!: () => void;
+    const logoutStartedP = new Promise<void>((resolve) => (logoutStarted = resolve));
+    const verifier = new AuthVerifier({
+      config: loadAuthConfig(AUTH_ENV),
+      fetchImpl: async (url, init) => {
+        if (init.method === "POST") {
+          logoutStarted();
+          await logoutGate;
+          return new Response(null, { status: 302 });
+        }
+        verifyCalls++;
+        return verifyFetch(url, init);
+      },
+    });
+
+    const pending = verifier.logout("sid=admin_sid");
+    await logoutStartedP;
+    // 321 이 아직 폐기 응답을 주기 전에 다른 요청이 /verify 로 신원을 캐시한다
+    assert.equal((await verifier.verifyCookieHeader("sid=admin_sid", "admin")).ok, true);
+    assert.equal(verifyCalls, 1);
+    releaseLogout();
+    assert.deepEqual(await pending, { ok: true });
+
+    // 캐시가 비워졌으므로 다음 요청은 321 에 다시 확인한다
+    await verifier.verifyCookieHeader("sid=admin_sid", "admin");
+    assert.equal(verifyCalls, 2);
   });
 });
 
@@ -349,6 +416,21 @@ describe("/admin and /api/admin/* authorization", () => {
       email: "admin@example.com",
       emailVerified: true,
       role: "admin",
+      name: "Admin User",
+      avatarUrl: "https://avatars.example.com/admin.png",
+      membership: { role: "admin", status: "active", joinedAt: "2026-01-01T00:00:00.000Z" },
+    });
+
+    // name/avatarUrl/membership 이 없는 신원은 null 로 내려준다
+    const owner = await fetch(`${srv.baseUrl}/api/admin/me`, { headers: { Cookie: "sid=logout_admin_sid" } });
+    assert.deepEqual(await owner.json(), {
+      userId: "admin-logout",
+      email: "logout@example.com",
+      emailVerified: true,
+      role: "admin",
+      name: null,
+      avatarUrl: null,
+      membership: { role: "admin", status: "active", joinedAt: "2026-01-01T00:00:00.000Z" },
     });
 
     const put = await fetch(`${srv.baseUrl}/api/admin/apps`, { method: "PUT", headers });
@@ -359,6 +441,69 @@ describe("/admin and /api/admin/* authorization", () => {
     // 예약어 디렉터리는 /apps/admin/ 로도 서빙되지 않는다
     const reserved = await fetch(`${srv.baseUrl}/apps/admin/`, { headers });
     assert.equal(reserved.status, 404);
+  });
+
+  it("POST /api/admin/logout revokes the 321 session server-to-server and returns the 321 login URL", async () => {
+    // 로그인 상태 확인 + 신원 캐시 적재
+    const before = await fetch(`${srv.baseUrl}/api/admin/me`, { headers: { Cookie: "sid=logout_admin_sid" } });
+    assert.equal(before.status, 200);
+
+    LOGOUT_CALLS.length = 0;
+    const res = await fetch(`${srv.baseUrl}/api/admin/logout`, {
+      method: "POST",
+      headers: { Cookie: "sid=logout_admin_sid", Origin: "https://app.bini59.dev", "Sec-Fetch-Site": "same-origin" },
+    });
+    assert.equal(res.status, 200);
+    assert.equal(res.headers.get("cache-control"), "private, no-store");
+    assert.deepEqual(await res.json(), {
+      ok: true,
+      redirectTo: `https://auth.bini59.dev/login?client_id=miniapp&return_to=${encodeURIComponent("https://app.bini59.dev/admin/")}`,
+    });
+    assert.equal(LOGOUT_CALLS.length, 1);
+    const call = LOGOUT_CALLS[0]!;
+    assert.equal(call.url, "https://auth.bini59.dev/logout?client_id=miniapp");
+    assert.equal(call.sid, "logout_admin_sid");
+    assert.ok(call.csrfCookie && call.csrfCookie.length >= 16);
+    assert.equal(call.csrfHeader, call.csrfCookie);
+    assert.equal(call.origin, null);
+
+    // 캐시가 비워져 폐기된 세션은 바로 401
+    const after = await fetch(`${srv.baseUrl}/api/admin/me`, { headers: { Cookie: "sid=logout_admin_sid" } });
+    assert.equal(after.status, 401);
+  });
+
+  it("POST /api/admin/logout rejects other methods, cross-site requests and reports 321 failures", async () => {
+    LOGOUT_CALLS.length = 0;
+    const get = await fetch(`${srv.baseUrl}/api/admin/logout`, { headers: { Cookie: "sid=admin_sid" } });
+    assert.equal(get.status, 405);
+    assert.equal(get.headers.get("allow"), "POST");
+
+    for (const headers of <Record<string, string>[]>[
+      { Origin: "https://evil.example.com" },
+      { Origin: "https://tp.bini59.dev" },
+      { "Sec-Fetch-Site": "same-site" },
+      { "Sec-Fetch-Site": "cross-site" },
+    ]) {
+      const res = await fetch(`${srv.baseUrl}/api/admin/logout`, {
+        method: "POST",
+        headers: { Cookie: "sid=admin_sid", ...headers },
+      });
+      assert.equal(res.status, 403, JSON.stringify(headers));
+      assert.deepEqual(await res.json(), { error: "cross_site_request" });
+    }
+    assert.equal(LOGOUT_CALLS.length, 0);
+
+    // 세션 쿠키가 없으면 321 호출 없이 로그인 URL 만 돌려준다
+    const anon = await fetch(`${srv.baseUrl}/api/admin/logout`, { method: "POST" });
+    assert.equal(anon.status, 200);
+    assert.equal(LOGOUT_CALLS.length, 0);
+
+    const failed = await fetch(`${srv.baseUrl}/api/admin/logout`, {
+      method: "POST",
+      headers: { Cookie: "sid=logout_fail_sid" },
+    });
+    assert.equal(failed.status, 503);
+    assert.deepEqual(await failed.json(), { error: "auth_unavailable" });
   });
 
   it("returns 404 when the admin UI build is missing but still enforces auth first", async () => {
@@ -388,6 +533,9 @@ describe("/admin and /api/admin/* authorization", () => {
       const api = await fetch(`${other.baseUrl}/api/admin/apps`, { headers: { Cookie: "sid=admin_sid" } });
       assert.equal(api.status, 503);
       assert.deepEqual(await api.json(), { error: "auth_not_configured" });
+      const logout = await fetch(`${other.baseUrl}/api/admin/logout`, { method: "POST", headers: { Cookie: "sid=admin_sid" } });
+      assert.equal(logout.status, 503);
+      assert.deepEqual(await logout.json(), { error: "auth_not_configured" });
     } finally {
       await other.close();
     }
