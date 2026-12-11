@@ -4,6 +4,7 @@ app.bini59.dev 미니앱 플랫폼 (/apps 목록, /apps/<name>, /api/apps/<name>
 
 - 배포: main push -> GitHub Actions(.github/workflows/build.yml)가 ghcr.io/bini59/331_mini_app:sha-<commit>-<ts> push -> Flux(bini59/homelab apps/miniapp)가 Oracle k3s에 반영
 - 브랜치: 작업 PR은 staging으로, staging -> main 머지가 프로덕션 배포
+- CI: staging/main 대상 PR은 `ci` 체크(.github/workflows/ci.yml: typecheck, test, build, web/admin 빌드 결과 일치, arm64 Docker 빌드) 통과 필요
 - 환경변수:
   - `PORT`: 서버 포트 (기본 `3000`)
   - `DATA_DIR`: SQLite 및 앱 영속 데이터 디렉터리 (기본 `/data`)
