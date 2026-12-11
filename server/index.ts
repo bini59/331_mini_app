@@ -5,6 +5,16 @@ import { pathToFileURL } from "node:url";
 import { AppAccessResolver, AppAccessStore, canAccessPrivateApp } from "./access.js";
 import { ADMIN_CACHE_HEADERS, handleAdminRequest, type AdminOptions } from "./admin.js";
 import { injectAnalytics, isHtmlContentType, shouldInjectAnalytics } from "./analytics.js";
+import {
+  buildAdsTxt,
+  CANONICAL_APP_ORIGIN,
+  DEFAULT_ROOT_REDIRECT_HOSTS,
+  injectAdsenseMeta,
+  normalizeHost,
+  parseAdsensePublisherId,
+  parseRootRedirectHosts,
+  shouldInjectAdsense,
+} from "./adsense.js";
 import { loadApps, renderHubHtml, resolveAppFile, type RegisteredApp } from "./apps.js";
 import {
   handleN2cAdsRequest,
@@ -48,6 +58,8 @@ export interface ServerConfig {
   peperoTreeSite?: string;
   peperoTreeNow?: () => number;
   ga4MeasurementId?: string;
+  adsensePublisherId?: string;
+  rootRedirectHosts?: string[];
   n2cMetaAccessToken?: string;
   n2cMetaAdAccountId?: string;
   n2cClarityToken?: string;
@@ -85,6 +97,8 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): ServerConfig {
   const ytGrowthIngestToken = env.YT_GROWTH_INGEST_TOKEN || env.INGEST_TOKEN;
   const peperoTreeSite = env.PEPERO_TREE_SITE?.trim();
   const ga4MeasurementId = env.GA4_MEASUREMENT_ID?.trim();
+  const adsensePublisherId = parseAdsensePublisherId(env.ADSENSE_PUBLISHER_ID);
+  const rootRedirectHosts = parseRootRedirectHosts(env.ROOT_REDIRECT_HOSTS);
   const n2cMetaAccessToken = env.N2C_META_ACCESS_TOKEN?.trim();
   const n2cMetaAdAccountId = env.N2C_META_AD_ACCOUNT_ID?.trim();
   const n2cClarityToken = env.N2C_CLARITY_TOKEN?.trim();
@@ -102,6 +116,12 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): ServerConfig {
   }
   if (ga4MeasurementId) {
     config.ga4MeasurementId = ga4MeasurementId;
+  }
+  if (adsensePublisherId) {
+    config.adsensePublisherId = adsensePublisherId;
+  }
+  if (rootRedirectHosts) {
+    config.rootRedirectHosts = rootRedirectHosts;
   }
   if (n2cMetaAccessToken) {
     config.n2cMetaAccessToken = n2cMetaAccessToken;
@@ -539,6 +559,7 @@ function dispatchAppRequest(
   ga4MeasurementId: string | undefined,
   privateCacheControl: boolean,
   n2cAdsService: N2cAdsService | undefined,
+  adsensePublisherId: string | undefined,
   access: AppAccessResolver,
 ): void {
   const privateHeaders = privateCacheControl
@@ -614,16 +635,21 @@ function dispatchAppRequest(
       .readFile(resolved.filePath)
       .then((content) => {
         let payload: Buffer = content;
-        if (
-          ga4MeasurementId?.trim() &&
-          isHtmlContentType(resolved.contentType) &&
-          shouldInjectAnalytics(access.effectiveManifest(app))
-        ) {
-          const injected = injectAnalytics(content.toString("utf8"), {
-            measurementId: ga4MeasurementId,
-            appName: app.manifest.name,
-          });
-          payload = Buffer.from(injected, "utf8");
+        const effectiveManifest = access.effectiveManifest(app);
+        const injectGa = Boolean(ga4MeasurementId?.trim()) && shouldInjectAnalytics(effectiveManifest);
+        const injectAdsense = Boolean(adsensePublisherId) && shouldInjectAdsense(effectiveManifest);
+        if ((injectGa || injectAdsense) && isHtmlContentType(resolved.contentType)) {
+          let html = content.toString("utf8");
+          if (injectGa) {
+            html = injectAnalytics(html, {
+              measurementId: ga4MeasurementId,
+              appName: app.manifest.name,
+            });
+          }
+          if (injectAdsense) {
+            html = injectAdsenseMeta(html, adsensePublisherId);
+          }
+          payload = Buffer.from(html, "utf8");
         }
         const total = payload.byteLength;
         const range = parseByteRange(req.headers.range, total);
@@ -673,6 +699,13 @@ function dispatchAppRequest(
 
 const DEFAULT_FAIL_CLOSED_VERIFIER = new AuthVerifier({ config: null });
 
+export interface SiteOptions {
+  /** Validated AdSense publisher ID (`pub-...`); enables `/ads.txt` and the ownership meta. */
+  adsensePublisherId?: string;
+  /** Normalized hosts whose requests are 301-redirected to `CANONICAL_APP_ORIGIN`. */
+  rootRedirectHosts?: readonly string[];
+}
+
 export function handleRequest(
   req: IncomingMessage,
   res: ServerResponse,
@@ -683,9 +716,11 @@ export function handleRequest(
   ga4MeasurementId?: string,
   n2cAdsService?: N2cAdsService,
   authVerifier: AuthVerifier = DEFAULT_FAIL_CLOSED_VERIFIER,
+  siteOptions: SiteOptions = {},
   adminOptions?: AdminOptions,
   accessStore?: AppAccessStore,
 ): void {
+  const adsensePublisherId = siteOptions.adsensePublisherId;
   const access = new AppAccessResolver(accessStore ?? adminOptions?.accessStore);
   const method = req.method ?? "GET";
   const isReadMethod = method === "GET" || method === "HEAD";
@@ -718,6 +753,33 @@ export function handleRequest(
     return;
   }
 
+  if (pathname === "/ads.txt" && isReadMethod) {
+    if (!adsensePublisherId) {
+      sendJson(res, 404, { error: "Not Found" }, headOnly);
+      return;
+    }
+    const body = buildAdsTxt(adsensePublisherId);
+    res.writeHead(200, {
+      "Content-Type": "text/plain; charset=utf-8",
+      "Content-Length": Buffer.byteLength(body),
+      "Cache-Control": "public, max-age=3600",
+      "X-Content-Type-Options": "nosniff",
+    });
+    res.end(headOnly ? undefined : body);
+    return;
+  }
+
+  const host = normalizeHost(req.headers.host);
+  if (host && siteOptions.rootRedirectHosts?.includes(host)) {
+    const targetPath = pathname === "/" ? "/apps" : pathname;
+    res.writeHead(301, {
+      Location: `${CANONICAL_APP_ORIGIN}${targetPath}${url.search}`,
+      "Content-Length": 0,
+    });
+    res.end();
+    return;
+  }
+
   if (pathname === "/" && isReadMethod) {
     sendRedirect(res, "/apps");
     return;
@@ -737,10 +799,11 @@ export function handleRequest(
     const hasPrivateApps = entries.some((entry) => entry.manifest.visibility === "private");
     if (!hasPrivateApps) {
       const rawHtml = renderHubHtml(entries.map((entry) => entry.manifest));
-      const html = injectAnalytics(rawHtml, {
+      let html = injectAnalytics(rawHtml, {
         measurementId: ga4MeasurementId,
         appName: "hub",
       });
+      html = injectAdsenseMeta(html, adsensePublisherId);
       sendHtml(res, 200, html, headOnly);
       return;
     }
@@ -765,10 +828,11 @@ export function handleRequest(
           visible.map((entry) => entry.manifest),
           { authenticated: true },
         );
-        const html = injectAnalytics(rawHtml, {
+        let html = injectAnalytics(rawHtml, {
           measurementId: ga4MeasurementId,
           appName: "hub",
         });
+        html = injectAdsenseMeta(html, adsensePublisherId);
         sendHtml(res, 200, html, headOnly, { "Cache-Control": "private, no-store" });
       });
     return;
@@ -850,6 +914,7 @@ export function handleRequest(
           ga4MeasurementId,
           true,
           n2cAdsService,
+          adsensePublisherId,
           access,
         );
       });
@@ -871,6 +936,7 @@ export function handleRequest(
     ga4MeasurementId,
     false,
     n2cAdsService,
+    adsensePublisherId,
     access,
   );
 }
@@ -890,6 +956,13 @@ export function createServer(config: ServerConfig = loadConfig()): Server {
         : () => process.env.YT_GROWTH_INGEST_TOKEN || process.env.INGEST_TOKEN,
   };
   const ga4MeasurementId = config.ga4MeasurementId?.trim() || undefined;
+  const siteOptions: SiteOptions = {
+    adsensePublisherId: parseAdsensePublisherId(config.adsensePublisherId),
+    rootRedirectHosts: (config.rootRedirectHosts ?? DEFAULT_ROOT_REDIRECT_HOSTS)
+      .map((h) => normalizeHost(h))
+      // Never redirect the canonical host itself (would loop).
+      .filter((h): h is string => Boolean(h) && h !== new URL(CANONICAL_APP_ORIGIN).hostname),
+  };
   const peperoTreeApp = registry.byName.get("pepero-tree");
   const peperoTreeOptions: PeperoTreeOptions = {
     store: peperoTreeStore,
@@ -901,6 +974,10 @@ export function createServer(config: ServerConfig = loadConfig()): Server {
     ga4MeasurementId,
     analyticsEnabled: peperoTreeApp
       ? () => shouldInjectAnalytics(access.effectiveManifest(peperoTreeApp))
+      : true,
+    adsensePublisherId: siteOptions.adsensePublisherId,
+    adsenseEnabled: peperoTreeApp
+      ? () => shouldInjectAdsense(access.effectiveManifest(peperoTreeApp))
       : true,
   };
   const authVerifier = new AuthVerifier({
@@ -941,6 +1018,7 @@ export function createServer(config: ServerConfig = loadConfig()): Server {
       ga4MeasurementId,
       n2cAdsService,
       authVerifier,
+      siteOptions,
       adminOptions,
       accessStore,
     );

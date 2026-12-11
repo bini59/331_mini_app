@@ -55,6 +55,11 @@
 - 핵심 이벤트는 앱당 2~4개 수준을 권장합니다 (예: 주요 액션 시작/완료/전환).
 - 제외(opt-out): `manifest.json`에 `"analytics": false`를 넣으면 주입하지 않습니다. `visibility: "private"` 앱은 기본 제외되며, 명시적으로 `"analytics": true`를 지정한 경우에만 주입합니다.
 
+### AdSense 준비 (`ADSENSE_PUBLISHER_ID`, `/ads.txt`, 루트 도메인 리다이렉트)
+- `ADSENSE_PUBLISHER_ID`(형식 `pub-<10~20자리 숫자>`, 아니면 경고 후 무시)가 설정되면 `GET /ads.txt`가 모든 Host에서 `google.com, <pub-id>, DIRECT, f08c47fec0942fa0`를 반환합니다(미설정 시 404).
+- 같은 조건에서 GA4 주입 경로와 함께 HTML `<head>`에 `<meta name="google-adsense-account" content="ca-<pub-id>">`만 주입합니다(소유 확인용, 광고 스크립트 없음). `"analytics": false` 앱과 `visibility: "private"` 앱에는 넣지 않습니다. 미니앱 HTML에 AdSense 스니펫을 직접 넣지 마세요.
+- 루트 도메인 정리: Host(포트 제거, 소문자)가 `ROOT_REDIRECT_HOSTS`(쉼표 구분, 기본 `bini59.dev,www.bini59.dev`)에 있으면 `/ads.txt`, `/healthz`를 제외한 모든 요청을 `301 https://app.bini59.dev<path><query>`로 보냅니다(`/` → `/apps`).
+
 ## 3. Oracle k3s 운영 및 CI/CD 제약
 
 ### 런타임 계약
