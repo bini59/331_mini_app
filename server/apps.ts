@@ -19,6 +19,13 @@ export interface RegisteredApp {
 
 const APP_NAME_RE = /^[a-z0-9-]+$/;
 
+/** 플랫폼 라우트(`/admin`, `/api`)와 충돌하므로 앱 이름으로 쓸 수 없는 예약어. */
+export const RESERVED_APP_NAMES: ReadonlySet<string> = new Set(["admin", "api"]);
+
+export function isReservedAppName(name: string): boolean {
+  return RESERVED_APP_NAMES.has(name);
+}
+
 const MIME_TYPES: Record<string, string> = {
   ".html": "text/html; charset=utf-8",
   ".htm": "text/html; charset=utf-8",
@@ -62,7 +69,12 @@ function parseManifest(raw: unknown, expectedDirName: string): AppManifest | nul
   const record = raw as Record<string, unknown>;
   const { name, title, description, icon, visibility, analytics } = record;
 
-  if (!isNonEmptyString(name) || name !== expectedDirName || !APP_NAME_RE.test(name)) {
+  if (
+    !isNonEmptyString(name) ||
+    name !== expectedDirName ||
+    !APP_NAME_RE.test(name) ||
+    isReservedAppName(name)
+  ) {
     return null;
   }
   if (!isNonEmptyString(title)) {
@@ -113,6 +125,12 @@ export function loadApps(appsDir: string): RegisteredApp[] {
     if (!entry.isDirectory()) continue;
     if (entry.name.startsWith("_")) continue;
     if (!APP_NAME_RE.test(entry.name)) continue;
+    if (isReservedAppName(entry.name)) {
+      console.warn(
+        `[miniapp] skipping app with reserved name "${entry.name}": ${path.join(resolvedAppsDir, entry.name)}`,
+      );
+      continue;
+    }
 
     const appRoot = path.join(resolvedAppsDir, entry.name);
     const manifestPath = path.join(appRoot, "manifest.json");

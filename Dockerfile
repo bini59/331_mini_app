@@ -23,6 +23,8 @@ COPY --from=builder --chown=node:node /app/package.json ./package.json
 COPY --from=builder --chown=node:node /app/node_modules ./node_modules
 COPY --from=builder --chown=node:node /app/dist ./dist
 COPY --chown=node:node apps ./apps
+# /admin UI 빌드 결과 (web/admin -> static/admin, 커밋된 산출물)
+COPY --chown=node:node static ./static
 
 USER node
 EXPOSE 3000

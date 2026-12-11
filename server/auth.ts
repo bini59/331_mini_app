@@ -23,8 +23,29 @@ export interface AuthConfig {
   ownerUserIds: ReadonlySet<string>;
 }
 
+/** 321 `/verify` 응답에서 뽑아낸 사용자 신원. 인가 판단(owner/admin) 전 단계. */
+export interface AuthIdentity {
+  userId: string;
+  email: string | null;
+  emailVerified: boolean;
+  /** `membership.role` (멤버십이 없으면 null) */
+  role: string | null;
+  /** `membership.status` (멤버십이 없으면 null) */
+  membershipStatus: string | null;
+}
+
+/** 인가 정책. `owner`: 기존 private 앱(AUTH_OWNER_USER_IDS), `admin`: /admin (membership.role === "admin"). */
+export type AuthPolicy = "owner" | "admin";
+
 export type AuthVerifyResult =
-  | { ok: true; status: 200; userId: string }
+  | {
+      ok: true;
+      status: 200;
+      userId: string;
+      email: string | null;
+      emailVerified: boolean;
+      role: string | null;
+    }
   | { ok: false; status: 401; error: "login_required" }
   | { ok: false; status: 403; error: "access_denied" }
   | { ok: false; status: 503; error: "auth_not_configured" | "auth_unavailable" };
@@ -260,11 +281,13 @@ function renderAuthStatusPage(options: {
 `;
 }
 
-export function renderForbiddenHtml(): string {
+export function renderForbiddenHtml(
+  message = "이 미니앱은 승인된 소유자 계정만 접근할 수 있습니다.",
+): string {
   return renderAuthStatusPage({
     title: "접근 권한 없음",
     heading: "접근 권한이 없습니다",
-    message: "이 미니앱은 승인된 소유자 계정만 접근할 수 있습니다.",
+    message,
   });
 }
 
@@ -330,9 +353,48 @@ async function readResponseTextWithLimit(
   return Buffer.byteLength(text, "utf8") > maxBytes ? null : text;
 }
 
+type IdentityResult =
+  | { ok: true; identity: AuthIdentity }
+  | Extract<AuthVerifyResult, { ok: false }>;
+
 interface CacheEntry {
-  userId: string;
+  identity: AuthIdentity;
   expiresAt: number;
+}
+
+export function isActiveOwner(config: AuthConfig, identity: AuthIdentity): boolean {
+  return identity.membershipStatus === "active" && config.ownerUserIds.has(identity.userId);
+}
+
+export function isActiveAdmin(identity: AuthIdentity): boolean {
+  return identity.membershipStatus === "active" && identity.role === "admin";
+}
+
+function parseIdentity(raw: unknown): AuthIdentity | null {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+    return null;
+  }
+  const record = raw as Record<string, unknown>;
+  const { userId, email, emailVerified, membership } = record;
+  if (typeof userId !== "string" || userId.length === 0) {
+    return null;
+  }
+
+  let role: string | null = null;
+  let membershipStatus: string | null = null;
+  if (membership !== null && typeof membership === "object" && !Array.isArray(membership)) {
+    const m = membership as Record<string, unknown>;
+    role = typeof m.role === "string" ? m.role : null;
+    membershipStatus = typeof m.status === "string" ? m.status : null;
+  }
+
+  return {
+    userId,
+    email: typeof email === "string" && email.length > 0 ? email : null,
+    emailVerified: emailVerified === true,
+    role,
+    membershipStatus,
+  };
 }
 
 export class AuthVerifier {
@@ -357,13 +419,47 @@ export class AuthVerifier {
     return this.config;
   }
 
+  /** 기존 private 앱 인가 (AUTH_OWNER_USER_IDS + membership active). */
   verifyRequest(req: IncomingMessage): Promise<AuthVerifyResult> {
-    return this.verifyCookieHeader(req.headers.cookie);
+    return this.verifyCookieHeader(req.headers.cookie, "owner");
+  }
+
+  /** /admin 인가 (membership.status === "active" && membership.role === "admin"). */
+  verifyAdminRequest(req: IncomingMessage): Promise<AuthVerifyResult> {
+    return this.verifyCookieHeader(req.headers.cookie, "admin");
   }
 
   async verifyCookieHeader(
     cookieHeader: string | string[] | undefined,
+    policy: AuthPolicy = "owner",
   ): Promise<AuthVerifyResult> {
+    const config = this.config;
+    const resolved = await this.resolveIdentity(cookieHeader);
+    if (!resolved.ok) {
+      return resolved;
+    }
+
+    const { identity } = resolved;
+    const allowed =
+      config !== null &&
+      (policy === "admin" ? isActiveAdmin(identity) : isActiveOwner(config, identity));
+    if (!allowed) {
+      return { ok: false, status: 403, error: "access_denied" };
+    }
+
+    return {
+      ok: true,
+      status: 200,
+      userId: identity.userId,
+      email: identity.email,
+      emailVerified: identity.emailVerified,
+      role: identity.role,
+    };
+  }
+
+  private async resolveIdentity(
+    cookieHeader: string | string[] | undefined,
+  ): Promise<IdentityResult> {
     if (!this.config) {
       return { ok: false, status: 503, error: "auth_not_configured" };
     }
@@ -377,12 +473,16 @@ export class AuthVerifier {
       const sidHash = crypto.createHash("sha256").update(sid).digest("hex");
       const cached = this.getCached(sidHash);
       if (cached) {
-        return { ok: true, status: 200, userId: cached.userId };
+        return { ok: true, identity: cached.identity };
       }
 
       const result = await this.verifySingleSid(this.config, sid);
       if (result.ok) {
-        this.setCached(sidHash, result.userId);
+        // 어떤 정책(owner/admin)도 통과하지 못하는 신원은 캐시하지 않는다:
+        // 권한이 부여·활성화되면 다음 요청에 바로 반영되도록 (기존 owner 캐시 동작과 동일).
+        if (isActiveOwner(this.config, result.identity) || isActiveAdmin(result.identity)) {
+          this.setCached(sidHash, result.identity);
+        }
         return result;
       }
 
@@ -411,7 +511,7 @@ export class AuthVerifier {
     return entry;
   }
 
-  private setCached(sidHash: string, userId: string): void {
+  private setCached(sidHash: string, identity: AuthIdentity): void {
     if (this.maxCacheEntries <= 0 || this.cacheTtlMs <= 0) {
       return;
     }
@@ -432,7 +532,7 @@ export class AuthVerifier {
     }
 
     this.cache.set(sidHash, {
-      userId,
+      identity,
       expiresAt: nowMs + this.cacheTtlMs,
     });
   }
@@ -440,7 +540,7 @@ export class AuthVerifier {
   private async verifySingleSid(
     config: AuthConfig,
     sid: string,
-  ): Promise<AuthVerifyResult> {
+  ): Promise<IdentityResult> {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), this.timeoutMs);
 
@@ -489,22 +589,11 @@ export class AuthVerifier {
         return { ok: false, status: 503, error: "auth_unavailable" };
       }
 
-      const record = parsed as Record<string, unknown>;
-      const userId = record.userId;
-      const membership = record.membership;
-
-      if (
-        typeof userId === "string" &&
-        config.ownerUserIds.has(userId) &&
-        membership !== null &&
-        typeof membership === "object" &&
-        !Array.isArray(membership) &&
-        (membership as Record<string, unknown>).status === "active"
-      ) {
-        return { ok: true, status: 200, userId };
+      const identity = parseIdentity(parsed);
+      if (!identity) {
+        return { ok: false, status: 403, error: "access_denied" };
       }
-
-      return { ok: false, status: 403, error: "access_denied" };
+      return { ok: true, identity };
     } catch {
       return { ok: false, status: 503, error: "auth_unavailable" };
     } finally {

@@ -2,6 +2,7 @@ import fs from "node:fs";
 import http, { type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
+import { ADMIN_CACHE_HEADERS, handleAdminRequest, type AdminOptions } from "./admin.js";
 import { injectAnalytics, isHtmlContentType, shouldInjectAnalytics } from "./analytics.js";
 import { loadApps, renderHubHtml, resolveAppFile, type RegisteredApp } from "./apps.js";
 import {
@@ -40,6 +41,8 @@ export interface ServerConfig {
   port: number;
   dataDir: string;
   appsDir?: string;
+  /** web/admin 빌드 결과 디렉터리 (기본 `<cwd>/static/admin`). */
+  adminUiDir?: string;
   ytGrowthIngestToken?: string;
   peperoTreeSite?: string;
   peperoTreeNow?: () => number;
@@ -188,7 +191,7 @@ export function parseByteRange(
 
 function checkRawAppsPath(rawUrl: string): "ok" | "bad_request" | "forbidden" {
   const pathOnly = rawUrl.split(/[?#]/, 1)[0] ?? "";
-  if (!pathOnly.startsWith("/apps/")) return "ok";
+  if (!pathOnly.startsWith("/apps/") && !pathOnly.startsWith("/admin/")) return "ok";
 
   if (
     pathOnly.includes("\0") ||
@@ -672,6 +675,7 @@ export function handleRequest(
   ga4MeasurementId?: string,
   n2cAdsService?: N2cAdsService,
   authVerifier: AuthVerifier = DEFAULT_FAIL_CLOSED_VERIFIER,
+  adminOptions?: AdminOptions,
 ): void {
   const method = req.method ?? "GET";
   const isReadMethod = method === "GET" || method === "HEAD";
@@ -679,12 +683,13 @@ export function handleRequest(
   const rawUrl = req.url ?? "/";
 
   const rawPathStatus = checkRawAppsPath(rawUrl);
+  const rawPathHeaders = rawUrl.startsWith("/admin/") ? ADMIN_CACHE_HEADERS : undefined;
   if (rawPathStatus === "forbidden") {
-    sendJson(res, 403, { error: "Forbidden" }, headOnly);
+    sendJson(res, 403, { error: "Forbidden" }, headOnly, rawPathHeaders);
     return;
   }
   if (rawPathStatus === "bad_request") {
-    sendJson(res, 400, { error: "Bad Request" }, headOnly);
+    sendJson(res, 400, { error: "Bad Request" }, headOnly, rawPathHeaders);
     return;
   }
 
@@ -741,6 +746,16 @@ export function handleRequest(
         });
         sendHtml(res, 200, html, headOnly, { "Cache-Control": "private, no-store" });
       });
+    return;
+  }
+
+  if (
+    handleAdminRequest(req, res, url, method, headOnly, {
+      uiDir: adminOptions?.uiDir ?? path.join(process.cwd(), "static", "admin"),
+      apps: adminOptions?.apps ?? registry.apps,
+      authVerifier: adminOptions?.authVerifier ?? authVerifier,
+    })
+  ) {
     return;
   }
 
@@ -859,6 +874,12 @@ export function createServer(config: ServerConfig = loadConfig()): Server {
     now: config.authNow,
   });
 
+  const adminOptions: AdminOptions = {
+    uiDir: path.resolve(config.adminUiDir ?? path.join(process.cwd(), "static", "admin")),
+    apps: registry.apps,
+    authVerifier,
+  };
+
   const n2cAdsService = new N2cAdsService({
     dataDir: config.dataDir,
     metaAccessToken: config.n2cMetaAccessToken,
@@ -884,6 +905,7 @@ export function createServer(config: ServerConfig = loadConfig()): Server {
       ga4MeasurementId,
       n2cAdsService,
       authVerifier,
+      adminOptions,
     );
   });
 
