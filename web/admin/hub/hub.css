@@ -1,0 +1,7 @@
+/*
+ * /apps 허브(SSR, server/apps.ts renderHubHtml) 전용 스타일 엔트리.
+ * @bini59/design 토큰·Pretendard·Tailwind 유틸리티를 그대로 쓰고, 클래스는 server/apps.ts 에서 스캔한다.
+ * 빌드: `pnpm build:hub` -> ../../static/hub/hub.css (커밋 대상).
+ */
+@import "@bini59/design/src/base.css";
+@source "../../../server/apps.ts";

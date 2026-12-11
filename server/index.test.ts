@@ -105,6 +105,20 @@ describe("HTTP server", () => {
     assert.ok(html.includes("Hello Mini App"));
     assert.ok(html.includes('href="/apps/hello/"'));
     assert.ok(!html.includes('href="/apps/_template/"'));
+    const cssHref = /<link rel="stylesheet" href="(\/static\/hub\/hub\.css\?v=[0-9a-f]{12})" \/>/.exec(html)?.[1];
+    assert.ok(cssHref, "hub links the built design CSS");
+    assert.ok(html.includes("document.documentElement.dataset.theme"), "hub inlines THEME_SCRIPT");
+
+    const css = await fetch(`${baseUrl}${cssHref}`);
+    assert.equal(css.status, 200);
+    assert.match(css.headers.get("content-type") ?? "", /text\/css/);
+    assert.equal(css.headers.get("cache-control"), "public, max-age=31536000, immutable");
+    assert.ok((await css.text()).includes("--panel-2"));
+
+    const unversioned = await fetch(`${baseUrl}/static/hub/hub.css`);
+    assert.equal(unversioned.status, 200);
+    assert.equal(unversioned.headers.get("cache-control"), "public, max-age=300");
+    await unversioned.arrayBuffer();
   });
 
   it("GET /api/apps returns registered apps JSON excluding _template", async () => {
