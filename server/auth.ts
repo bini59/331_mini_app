@@ -1,0 +1,514 @@
+import crypto from "node:crypto";
+import type { IncomingMessage } from "node:http";
+
+export const AUTH_USER_AGENT = "miniapp-server";
+export const VERIFY_TIMEOUT_MS = 5_000;
+export const MAX_VERIFY_BODY_BYTES = 64 * 1024;
+export const AUTH_CACHE_TTL_MS = 60_000;
+export const AUTH_CACHE_MAX_ENTRIES = 256;
+export const MAX_SID_CANDIDATES = 3;
+
+const SID_RE = /^[A-Za-z0-9_-]{1,4096}$/;
+const CONTROL_CHAR_RE = /[\u0000-\u001f\u007f]/;
+const ORIGIN_FORBIDDEN_RE = /[\s\u0000-\u001f\u007f\\?#@]/;
+const CLIENT_ID_FORBIDDEN_RE = /[\s\u0000-\u001f\u007f]/;
+
+export type AuthFetch = (url: string, init: RequestInit) => Promise<Response>;
+
+export interface AuthConfig {
+  authOrigin: string;
+  appOrigin: string;
+  clientId: string;
+  appSecret: string;
+  ownerUserIds: ReadonlySet<string>;
+}
+
+export type AuthVerifyResult =
+  | { ok: true; status: 200; userId: string }
+  | { ok: false; status: 401; error: "login_required" }
+  | { ok: false; status: 403; error: "access_denied" }
+  | { ok: false; status: 503; error: "auth_not_configured" | "auth_unavailable" };
+
+export interface AuthVerifierOptions {
+  config: AuthConfig | null;
+  fetchImpl?: AuthFetch;
+  now?: () => number;
+  timeoutMs?: number;
+  cacheTtlMs?: number;
+  maxCacheEntries?: number;
+}
+
+export function parseStrictHttpsOrigin(raw: string | undefined): string | null {
+  if (typeof raw !== "string" || raw.length === 0) {
+    return null;
+  }
+  if (ORIGIN_FORBIDDEN_RE.test(raw)) {
+    return null;
+  }
+  if (!raw.startsWith("https://")) {
+    return null;
+  }
+  const afterScheme = raw.slice("https://".length);
+  if (!afterScheme || afterScheme.includes("/")) {
+    return null;
+  }
+
+  let parsed: URL;
+  try {
+    parsed = new URL(raw);
+  } catch {
+    return null;
+  }
+
+  if (
+    parsed.protocol !== "https:" ||
+    parsed.hostname.length === 0 ||
+    parsed.username !== "" ||
+    parsed.password !== "" ||
+    parsed.pathname !== "/" ||
+    parsed.search !== "" ||
+    parsed.hash !== ""
+  ) {
+    return null;
+  }
+
+  return parsed.origin;
+}
+
+export function loadAuthConfig(env: NodeJS.ProcessEnv = process.env): AuthConfig | null {
+  const authOrigin = parseStrictHttpsOrigin(env.AUTH_ORIGIN);
+  const appOrigin = parseStrictHttpsOrigin(env.AUTH_APP_ORIGIN);
+  if (!authOrigin || !appOrigin) {
+    return null;
+  }
+
+  const rawClientId = env.AUTH_CLIENT_ID;
+  const clientId = rawClientId?.trim() ?? "";
+  if (!clientId || CLIENT_ID_FORBIDDEN_RE.test(clientId)) {
+    return null;
+  }
+
+  const rawSecret = env.AUTH_APP_SECRET;
+  if (
+    typeof rawSecret !== "string" ||
+    rawSecret.trim().length === 0 ||
+    CONTROL_CHAR_RE.test(rawSecret)
+  ) {
+    return null;
+  }
+
+  const rawOwners = env.AUTH_OWNER_USER_IDS ?? "";
+  const ownerIds = rawOwners
+    .split(",")
+    .map((entry) => entry.trim())
+    .filter((entry) => entry.length > 0);
+
+  if (ownerIds.length === 0 || ownerIds.some((id) => CONTROL_CHAR_RE.test(id))) {
+    return null;
+  }
+
+  return {
+    authOrigin,
+    appOrigin,
+    clientId,
+    appSecret: rawSecret,
+    ownerUserIds: new Set(ownerIds),
+  };
+}
+
+export function extractSidCookies(cookieHeader: string | string[] | undefined): string[] {
+  if (cookieHeader === undefined) {
+    return [];
+  }
+
+  const raw = Array.isArray(cookieHeader) ? cookieHeader.join("; ") : cookieHeader;
+  if (!raw) {
+    return [];
+  }
+
+  const seen = new Set<string>();
+  const sids: string[] = [];
+
+  for (const part of raw.split(";")) {
+    const eqIdx = part.indexOf("=");
+    if (eqIdx === -1) {
+      continue;
+    }
+    const name = part.slice(0, eqIdx).trim();
+    if (name !== "sid") {
+      continue;
+    }
+    const value = part.slice(eqIdx + 1).trim();
+    if (!SID_RE.test(value) || seen.has(value)) {
+      continue;
+    }
+    seen.add(value);
+    sids.push(value);
+    if (sids.length >= MAX_SID_CANDIDATES) {
+      break;
+    }
+  }
+
+  return sids;
+}
+
+export function sanitizeLocalPath(localPath: string): string {
+  if (
+    !localPath.startsWith("/") ||
+    localPath.startsWith("//") ||
+    localPath.includes("\\") ||
+    CONTROL_CHAR_RE.test(localPath)
+  ) {
+    return "/";
+  }
+  return localPath;
+}
+
+export function buildLoginRedirectUrl(config: AuthConfig, localPath: string): string {
+  const safePath = sanitizeLocalPath(localPath);
+  const returnTo = `${config.appOrigin}${safePath}`;
+  return `${config.authOrigin}/login?client_id=${encodeURIComponent(config.clientId)}&return_to=${encodeURIComponent(returnTo)}`;
+}
+
+function renderAuthStatusPage(options: {
+  title: string;
+  heading: string;
+  message: string;
+  code?: string;
+}): string {
+  const codeLine = options.code
+    ? `<p class="code"><code>${options.code}</code></p>`
+    : "";
+  return `<!doctype html>
+<html lang="ko">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>${options.title} — app.bini59.dev</title>
+    <style>
+      :root {
+        color-scheme: light dark;
+        --bg: #f8fafc;
+        --surface: #ffffff;
+        --border: #e2e8f0;
+        --text: #0f172a;
+        --muted: #475569;
+        --accent: #4f46e5;
+      }
+      @media (prefers-color-scheme: dark) {
+        :root {
+          --bg: #0b1120;
+          --surface: #111827;
+          --border: #1f2937;
+          --text: #f8fafc;
+          --muted: #94a3b8;
+          --accent: #818cf8;
+        }
+      }
+      * { box-sizing: border-box; }
+      body {
+        margin: 0;
+        font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Noto Sans KR", sans-serif;
+        background: var(--bg);
+        color: var(--text);
+        min-height: 100vh;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        padding: 24px;
+      }
+      .panel {
+        max-width: 440px;
+        width: 100%;
+        padding: 28px 24px;
+        border-radius: 14px;
+        background: var(--surface);
+        border: 1px solid var(--border);
+      }
+      h1 {
+        margin: 0 0 10px;
+        font-size: 1.25rem;
+      }
+      p {
+        margin: 0 0 14px;
+        color: var(--muted);
+        line-height: 1.5;
+      }
+      .code {
+        font-size: 0.85rem;
+      }
+      a {
+        display: inline-block;
+        color: var(--accent);
+        text-decoration: none;
+        font-weight: 600;
+      }
+      a:hover {
+        text-decoration: underline;
+      }
+    </style>
+  </head>
+  <body>
+    <main class="panel">
+      <h1>${options.heading}</h1>
+      <p>${options.message}</p>
+      ${codeLine}
+      <a href="/apps">앱 목록으로 돌아가기</a>
+    </main>
+  </body>
+</html>
+`;
+}
+
+export function renderForbiddenHtml(): string {
+  return renderAuthStatusPage({
+    title: "접근 권한 없음",
+    heading: "접근 권한이 없습니다",
+    message: "이 미니앱은 승인된 소유자 계정만 접근할 수 있습니다.",
+  });
+}
+
+export function renderAuthUnavailableHtml(
+  errorCode: "auth_not_configured" | "auth_unavailable",
+): string {
+  const message =
+    errorCode === "auth_not_configured"
+      ? "인증 설정이 완료되지 않아 비공개 앱에 접근할 수 없습니다."
+      : "인증 서버와 통신할 수 없어 잠시 후 다시 시도해 주세요.";
+  return renderAuthStatusPage({
+    title: "인증 확인 불가",
+    heading: "인증을 확인할 수 없습니다",
+    message,
+    code: errorCode,
+  });
+}
+
+async function cancelBody(res: Response): Promise<void> {
+  try {
+    await res.body?.cancel();
+  } catch {
+    // Ignore cancellation errors
+  }
+}
+
+async function readResponseTextWithLimit(
+  res: Response,
+  maxBytes: number,
+): Promise<string | null> {
+  const contentLengthHeader = res.headers.get("content-length");
+  if (contentLengthHeader !== null) {
+    const declared = Number(contentLengthHeader);
+    if (Number.isFinite(declared) && declared > maxBytes) {
+      await cancelBody(res);
+      return null;
+    }
+  }
+
+  if (res.body) {
+    const reader = res.body.getReader();
+    const chunks: Uint8Array[] = [];
+    let totalBytes = 0;
+    try {
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        if (!value) continue;
+        totalBytes += value.byteLength;
+        if (totalBytes > maxBytes) {
+          await reader.cancel().catch(() => {});
+          return null;
+        }
+        chunks.push(value);
+      }
+    } finally {
+      reader.releaseLock();
+    }
+    return Buffer.concat(chunks).toString("utf8");
+  }
+
+  const text = await res.text();
+  return Buffer.byteLength(text, "utf8") > maxBytes ? null : text;
+}
+
+interface CacheEntry {
+  userId: string;
+  expiresAt: number;
+}
+
+export class AuthVerifier {
+  private readonly config: AuthConfig | null;
+  private readonly fetchImpl: AuthFetch;
+  private readonly now: () => number;
+  private readonly timeoutMs: number;
+  private readonly cacheTtlMs: number;
+  private readonly maxCacheEntries: number;
+  private readonly cache = new Map<string, CacheEntry>();
+
+  constructor(options: AuthVerifierOptions) {
+    this.config = options.config;
+    this.fetchImpl = options.fetchImpl ?? fetch;
+    this.now = options.now ?? Date.now;
+    this.timeoutMs = options.timeoutMs ?? VERIFY_TIMEOUT_MS;
+    this.cacheTtlMs = options.cacheTtlMs ?? AUTH_CACHE_TTL_MS;
+    this.maxCacheEntries = options.maxCacheEntries ?? AUTH_CACHE_MAX_ENTRIES;
+  }
+
+  getConfig(): AuthConfig | null {
+    return this.config;
+  }
+
+  verifyRequest(req: IncomingMessage): Promise<AuthVerifyResult> {
+    return this.verifyCookieHeader(req.headers.cookie);
+  }
+
+  async verifyCookieHeader(
+    cookieHeader: string | string[] | undefined,
+  ): Promise<AuthVerifyResult> {
+    if (!this.config) {
+      return { ok: false, status: 503, error: "auth_not_configured" };
+    }
+
+    const sids = extractSidCookies(cookieHeader);
+    if (sids.length === 0) {
+      return { ok: false, status: 401, error: "login_required" };
+    }
+
+    for (const sid of sids) {
+      const sidHash = crypto.createHash("sha256").update(sid).digest("hex");
+      const cached = this.getCached(sidHash);
+      if (cached) {
+        return { ok: true, status: 200, userId: cached.userId };
+      }
+
+      const result = await this.verifySingleSid(this.config, sid);
+      if (result.ok) {
+        this.setCached(sidHash, result.userId);
+        return result;
+      }
+
+      if (result.status === 401) {
+        continue;
+      }
+
+      return result;
+    }
+
+    return { ok: false, status: 401, error: "login_required" };
+  }
+
+  private getCached(sidHash: string): CacheEntry | null {
+    const entry = this.cache.get(sidHash);
+    if (!entry) {
+      return null;
+    }
+    if (entry.expiresAt <= this.now()) {
+      this.cache.delete(sidHash);
+      return null;
+    }
+    // Refresh insertion order for LRU behavior
+    this.cache.delete(sidHash);
+    this.cache.set(sidHash, entry);
+    return entry;
+  }
+
+  private setCached(sidHash: string, userId: string): void {
+    if (this.maxCacheEntries <= 0 || this.cacheTtlMs <= 0) {
+      return;
+    }
+
+    const nowMs = this.now();
+    this.cache.delete(sidHash);
+
+    for (const [key, entry] of this.cache) {
+      if (entry.expiresAt <= nowMs) {
+        this.cache.delete(key);
+      }
+    }
+
+    while (this.cache.size >= this.maxCacheEntries) {
+      const oldestKey = this.cache.keys().next().value;
+      if (oldestKey === undefined) break;
+      this.cache.delete(oldestKey);
+    }
+
+    this.cache.set(sidHash, {
+      userId,
+      expiresAt: nowMs + this.cacheTtlMs,
+    });
+  }
+
+  private async verifySingleSid(
+    config: AuthConfig,
+    sid: string,
+  ): Promise<AuthVerifyResult> {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), this.timeoutMs);
+
+    try {
+      const verifyUrl = `${config.authOrigin}/verify?client_id=${encodeURIComponent(config.clientId)}`;
+      const res = await this.fetchImpl(verifyUrl, {
+        method: "GET",
+        redirect: "manual",
+        signal: controller.signal,
+        headers: {
+          Cookie: `sid=${sid}`,
+          "x-app-secret": config.appSecret,
+          Accept: "application/json",
+          "User-Agent": AUTH_USER_AGENT,
+        },
+      });
+
+      if (res.status === 401) {
+        await cancelBody(res);
+        return { ok: false, status: 401, error: "login_required" };
+      }
+
+      if (res.status === 403) {
+        await cancelBody(res);
+        return { ok: false, status: 403, error: "access_denied" };
+      }
+
+      if (res.status !== 200) {
+        await cancelBody(res);
+        return { ok: false, status: 503, error: "auth_unavailable" };
+      }
+
+      const rawText = await readResponseTextWithLimit(res, MAX_VERIFY_BODY_BYTES);
+      if (rawText === null) {
+        return { ok: false, status: 503, error: "auth_unavailable" };
+      }
+
+      let parsed: unknown;
+      try {
+        parsed = JSON.parse(rawText);
+      } catch {
+        return { ok: false, status: 503, error: "auth_unavailable" };
+      }
+
+      if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+        return { ok: false, status: 503, error: "auth_unavailable" };
+      }
+
+      const record = parsed as Record<string, unknown>;
+      const userId = record.userId;
+      const membership = record.membership;
+
+      if (
+        typeof userId === "string" &&
+        config.ownerUserIds.has(userId) &&
+        membership !== null &&
+        typeof membership === "object" &&
+        !Array.isArray(membership) &&
+        (membership as Record<string, unknown>).status === "active"
+      ) {
+        return { ok: true, status: 200, userId };
+      }
+
+      return { ok: false, status: 403, error: "access_denied" };
+    } catch {
+      return { ok: false, status: 503, error: "auth_unavailable" };
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+}

@@ -7,6 +7,7 @@ import { after, describe, it } from "node:test";
 import vm from "node:vm";
 import { injectAnalytics, isHtmlContentType, shouldInjectAnalytics } from "./analytics.js";
 import { loadApps } from "./apps.js";
+import { loadAuthConfig, type AuthConfig, type AuthFetch } from "./auth.js";
 import { createServer, loadConfig } from "./index.js";
 
 function extractInjectedScript(html: string): string {
@@ -59,6 +60,8 @@ async function startServer(options: {
   dataDir: string;
   appsDir?: string;
   ga4MeasurementId?: string;
+  auth?: AuthConfig | null;
+  authFetch?: AuthFetch;
 }): Promise<{ baseUrl: string; close: () => Promise<void> }> {
   const server = createServer({
     port: 0,
@@ -67,6 +70,8 @@ async function startServer(options: {
     ...(options.ga4MeasurementId !== undefined
       ? { ga4MeasurementId: options.ga4MeasurementId }
       : {}),
+    ...(options.auth !== undefined ? { auth: options.auth } : {}),
+    ...(options.authFetch !== undefined ? { authFetch: options.authFetch } : {}),
   });
   await new Promise<void>((resolve) => {
     server.listen(0, "127.0.0.1", () => resolve());
@@ -409,21 +414,44 @@ describe("analytics HTTP injection", () => {
       );
     }
 
+    const auth = loadAuthConfig({
+      AUTH_ORIGIN: "https://auth.bini59.dev",
+      AUTH_APP_ORIGIN: "https://app.bini59.dev",
+      AUTH_CLIENT_ID: "miniapp",
+      AUTH_APP_SECRET: "test-secret",
+      AUTH_OWNER_USER_IDS: "owner-1",
+    });
+
     const srv = await startServer({
       dataDir: dataDirCustom,
       appsDir: customAppsDir,
       ga4MeasurementId: "G-06XB9470HC",
+      auth,
+      authFetch: async () =>
+        new Response(
+          JSON.stringify({ userId: "owner-1", name: "Owner", membership: { status: "active" } }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        ),
     });
 
     try {
-      for (const excluded of ["pub-off", "priv-default", "priv-off"]) {
-        const res = await fetch(`${srv.baseUrl}/apps/${excluded}/`);
+      const pubRes = await fetch(`${srv.baseUrl}/apps/pub-off/`);
+      const pubHtml = await pubRes.text();
+      assert.equal(pubRes.status, 200);
+      assert.ok(!pubHtml.includes("G-06XB9470HC"), "expected pub-off to be excluded");
+
+      for (const excluded of ["priv-default", "priv-off"]) {
+        const res = await fetch(`${srv.baseUrl}/apps/${excluded}/`, {
+          headers: { Cookie: "sid=valid-owner-sid" },
+        });
         const html = await res.text();
         assert.equal(res.status, 200);
         assert.ok(!html.includes("G-06XB9470HC"), `expected ${excluded} to be excluded`);
       }
 
-      const includedRes = await fetch(`${srv.baseUrl}/apps/priv-on/`);
+      const includedRes = await fetch(`${srv.baseUrl}/apps/priv-on/`, {
+        headers: { Cookie: "sid=valid-owner-sid" },
+      });
       const includedHtml = await includedRes.text();
       assert.equal(includedRes.status, 200);
       assert.ok(includedHtml.includes("G-06XB9470HC"));
