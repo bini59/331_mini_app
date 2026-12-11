@@ -1,0 +1,59 @@
+<!doctype html>
+<html lang="ko">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>n2c 광고·유입 대시보드 — app.bini59.dev</title>
+    <link rel="stylesheet" href="./style.css" />
+    <script src="./app.js" defer></script>
+  </head>
+  <body>
+    <div class="page-shell">
+      <header class="page-header">
+        <div class="header-main">
+          <div class="nav-row">
+            <a class="back-link" href="/apps">← 앱 허브</a>
+            <span class="badge badge-private">🔒 Private</span>
+            <span id="account-chip" class="account-chip" hidden></span>
+          </div>
+          <h1 class="page-title">📊 notion2cal 광고·유입 대시보드</h1>
+          <p class="page-subtitle">n2c-ads · n2c.bini59.dev Meta 광고 성과 및 MS Clarity 유입 분석</p>
+          <div class="collected-bar">
+            <span class="collected-item">
+              <span class="collected-label">Meta 마지막 수집</span>
+              <strong id="meta-collected-at" class="num">-</strong>
+            </span>
+            <span class="collected-sep" aria-hidden="true">·</span>
+            <span class="collected-item">
+              <span class="collected-label">Clarity 마지막 수집</span>
+              <strong id="clarity-collected-at" class="num">-</strong>
+            </span>
+          </div>
+        </div>
+
+        <div class="header-actions">
+          <button id="refresh-btn" type="button" class="btn-refresh">
+            <span class="btn-spinner" aria-hidden="true"></span>
+            <span class="btn-label">Meta 새로고침</span>
+          </button>
+          <p class="refresh-note">Meta만 새로고침 · Clarity는 일일 할당량 보호로 제외</p>
+          <div id="refresh-status" class="refresh-status" aria-live="polite"></div>
+        </div>
+      </header>
+
+      <div id="alerts-container" class="alerts-stack" aria-live="polite"></div>
+
+      <main id="dashboard-root" class="dashboard-main">
+        <section id="kpi-section" class="section" aria-label="핵심 KPI 요약">
+          <div class="loading-box">대시보드 데이터를 불러오는 중...</div>
+        </section>
+
+        <section id="meta-tables-section" class="section" aria-label="Meta 성과 분석"></section>
+
+        <section id="charts-section" class="section" aria-label="시간별 및 일별 누적 추이 차트"></section>
+
+        <section id="clarity-section" class="section" aria-label="MS Clarity 유입 분석"></section>
+      </main>
+    </div>
+  </body>
+</html>
