@@ -1,0 +1,78 @@
+name: CI
+
+on:
+  pull_request:
+    branches: [staging, main]
+  push:
+    branches: [staging]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  # job id/name은 브랜치 보호 필수 체크(`ci`)로 쓰므로 바꾸지 않는다.
+  ci:
+    name: ci
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 20
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Node 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install
+        run: npm ci
+
+      - name: Typecheck
+        run: npm run typecheck
+
+      - name: Test
+        run: npm test
+
+      - name: Build
+        run: npm run build
+
+      # web/admin 빌드 결과(static/admin, static/hub)는 커밋 방식이므로 소스와 일치하는지 확인한다.
+      - name: Set up pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 12.23.0
+
+      - name: Build web/admin (admin SPA + hub CSS)
+        working-directory: web/admin
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm build
+
+      - name: Check committed static/ matches source
+        run: |
+          changes="$(git status --porcelain -- static/)"
+          if [ -n "$changes" ]; then
+            echo "::error::static/ 빌드 결과가 커밋과 다릅니다. 'cd web/admin && pnpm install && pnpm build' 후 static/ 을 커밋하세요."
+            echo "$changes"
+            git diff --stat -- static/
+            exit 1
+          fi
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Build arm64 image (no push)
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          platforms: linux/arm64
+          push: false
+          tags: ghcr.io/bini59/331_mini_app:ci-${{ github.sha }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max

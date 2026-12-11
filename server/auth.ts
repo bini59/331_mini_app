@@ -45,10 +45,6 @@ export interface AuthIdentity {
   role: string | null;
   /** `membership.status` (멤버십이 없으면 null) */
   membershipStatus: string | null;
-  /** 표시 이름 (응답에 없으면 null). 허브 헤더 표시용, 인가에 쓰지 않는다. */
-  name?: string | null;
-  /** 아바타 URL (응답에 없으면 null). 허브 헤더 표시용, 인가에 쓰지 않는다. */
-  avatarUrl?: string | null;
 }
 
 /**
@@ -428,9 +424,6 @@ function parseIdentity(raw: unknown): AuthIdentity | null {
     userId,
     email: typeof email === "string" && email.length > 0 ? email : null,
     emailVerified: emailVerified === true,
-    name: typeof record.name === "string" && record.name.length > 0 ? record.name : null,
-    avatarUrl:
-      typeof record.avatarUrl === "string" && record.avatarUrl.length > 0 ? record.avatarUrl : null,
     membership: parsedMembership,
     role,
     membershipStatus,
