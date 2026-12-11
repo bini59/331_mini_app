@@ -1,6 +1,11 @@
 import fs from "node:fs";
 import path from "node:path";
 import type { IncomingMessage, ServerResponse } from "node:http";
+import {
+  AppAccessResolver,
+  normalizeAllowedEmails,
+  type AppAccessStore,
+} from "./access.js";
 import { resolveAppFile, type AppManifest, type RegisteredApp } from "./apps.js";
 import {
   buildLoginRedirectUrl,
@@ -21,14 +26,26 @@ export interface AdminOptions {
   uiDir: string;
   apps: readonly RegisteredApp[];
   authVerifier: AuthVerifier;
+  /** `app_access` 저장소. 없으면 읽기 전용(manifest 값)으로 동작하고 변경 API 는 503. */
+  accessStore?: AppAccessStore;
 }
+
+/** 관리자 API 요청 본문 상한 (이메일 100개 × 254자 + 여유). */
+export const MAX_ADMIN_BODY_BYTES = 64 * 1024;
 
 export interface AdminAppSummary {
   name: string;
   title: string;
   description: string;
   icon: string;
+  /** 유효 visibility (DB override 우선, 없으면 manifest). */
   visibility: AppManifest["visibility"];
+  /** manifest.json 에 선언된 기본 visibility. */
+  manifestVisibility: AppManifest["visibility"];
+  /** private 앱 접근 허용 이메일 (소문자 정규화). override 가 없으면 []. */
+  allowedEmails: string[];
+  /** DB override 메타데이터. null 이면 manifest 기본값 사용 중. */
+  accessOverride: { updatedAt: number; updatedBy: string | null } | null;
   analytics?: boolean;
   manifestPath: string;
 }
@@ -41,11 +58,71 @@ export function isAdminApiPath(pathname: string): boolean {
   return pathname === "/api/admin" || pathname.startsWith("/api/admin/");
 }
 
-export function summarizeApps(apps: readonly RegisteredApp[]): AdminAppSummary[] {
-  return apps.map(({ manifest }) => ({
+export function summarizeApp(manifest: AppManifest, access: AppAccessResolver): AdminAppSummary {
+  const effective = access.getEffective(manifest);
+  return {
     ...manifest,
+    visibility: effective.visibility,
+    manifestVisibility: manifest.visibility,
+    allowedEmails: effective.allowedEmails,
+    accessOverride: effective.override
+      ? { updatedAt: effective.override.updatedAt, updatedBy: effective.override.updatedBy }
+      : null,
     manifestPath: `apps/${manifest.name}/manifest.json`,
-  }));
+  };
+}
+
+export function summarizeApps(
+  apps: readonly RegisteredApp[],
+  access: AppAccessResolver = new AppAccessResolver(undefined),
+): AdminAppSummary[] {
+  return apps.map(({ manifest }) => summarizeApp(manifest, access));
+}
+
+/** `/api/admin/apps/<name>/access` 에서 앱 이름을 뽑는다. 형식이 다르면 null. */
+function parseAccessPath(pathname: string): string | null | "bad_request" {
+  const m = /^\/api\/admin\/apps\/([^/]+)\/access$/.exec(pathname);
+  if (!m) return null;
+  try {
+    return decodeURIComponent(m[1]!);
+  } catch {
+    return "bad_request";
+  }
+}
+
+type BodyResult = { status: "ok"; text: string } | { status: "too_large" } | { status: "error" };
+
+function readBody(req: IncomingMessage, maxBytes: number): Promise<BodyResult> {
+  return new Promise((resolve) => {
+    const chunks: Buffer[] = [];
+    let total = 0;
+    let settled = false;
+    const finish = (result: BodyResult) => {
+      if (settled) return;
+      settled = true;
+      resolve(result);
+    };
+    const onData = (chunk: Buffer | string) => {
+      const buf = typeof chunk === "string" ? Buffer.from(chunk, "utf8") : chunk;
+      total += buf.byteLength;
+      if (total > maxBytes) {
+        chunks.length = 0;
+        req.off("data", onData);
+        req.pause();
+        finish({ status: "too_large" });
+        return;
+      }
+      chunks.push(buf);
+    };
+    req.on("data", onData);
+    req.on("end", () => finish({ status: "ok", text: Buffer.concat(chunks).toString("utf8") }));
+    req.on("error", () => finish({ status: "error" }));
+    req.on("aborted", () => finish({ status: "error" }));
+  });
+}
+
+function isJsonContentType(header: string | undefined): boolean {
+  return typeof header === "string" && /^application\/json(?:\s*;|$)/i.test(header.trim());
 }
 
 function writeJson(
@@ -146,16 +223,128 @@ function handleAdminApi(
       return;
     }
 
+    const access = new AppAccessResolver(options.accessStore);
+
     if (pathname === "/api/admin/apps") {
       if (!isRead) {
         writeJson(res, 405, { error: "Method Not Allowed" }, headOnly, { Allow: "GET, HEAD" });
         return;
       }
-      writeJson(res, 200, { apps: summarizeApps(options.apps) }, headOnly);
+      writeJson(res, 200, { apps: summarizeApps(options.apps, access) }, headOnly);
+      return;
+    }
+
+    const accessAppName = parseAccessPath(pathname);
+    if (accessAppName === "bad_request") {
+      writeJson(res, 400, { error: "Bad Request" }, headOnly);
+      return;
+    }
+    if (accessAppName !== null) {
+      handleAccessUpdate(req, res, accessAppName, method, headOnly, options, access, auth);
       return;
     }
 
     writeJson(res, 404, { error: "Not Found" }, headOnly);
+  });
+}
+
+function handleAccessUpdate(
+  req: IncomingMessage,
+  res: ServerResponse,
+  appName: string,
+  method: string,
+  headOnly: boolean,
+  options: AdminOptions,
+  access: AppAccessResolver,
+  auth: Extract<AuthVerifyResult, { ok: true }>,
+): void {
+  const allow = { Allow: "PUT, DELETE" };
+  if (method !== "PUT" && method !== "DELETE") {
+    writeJson(res, 405, { error: "Method Not Allowed" }, headOnly, allow);
+    return;
+  }
+  const app = options.apps.find((candidate) => candidate.manifest.name === appName);
+  if (!app) {
+    writeJson(res, 404, { error: "App not found" }, false);
+    return;
+  }
+  const store = options.accessStore;
+  if (!store) {
+    writeJson(res, 503, { error: "access_store_unavailable" }, false);
+    return;
+  }
+
+  if (method === "DELETE") {
+    // override 를 지워 manifest 기본값으로 되돌린다.
+    try {
+      store.delete(appName);
+    } catch (err) {
+      console.error("[miniapp] app_access delete failed:", err);
+      writeJson(res, 500, { error: "Internal Server Error" }, false);
+      return;
+    }
+    writeJson(res, 200, { app: summarizeApp(app.manifest, access) }, false);
+    return;
+  }
+
+  // 교차 사이트 폼/simple request 로는 application/json 을 보낼 수 없으므로 CSRF 방어선 역할도 한다.
+  if (!isJsonContentType(req.headers["content-type"])) {
+    writeJson(res, 415, { error: "Content-Type must be application/json" }, false);
+    return;
+  }
+
+  const declared = Number(req.headers["content-length"]);
+  if (Number.isFinite(declared) && declared > MAX_ADMIN_BODY_BYTES) {
+    req.pause();
+    writeJson(res, 413, { error: "Request body too large" }, false, { Connection: "close" });
+    return;
+  }
+
+  void readBody(req, MAX_ADMIN_BODY_BYTES).then((body) => {
+    if (res.writableEnded) return;
+    if (body.status === "too_large") {
+      writeJson(res, 413, { error: "Request body too large" }, false, { Connection: "close" });
+      return;
+    }
+    if (body.status === "error") {
+      writeJson(res, 400, { error: "Failed to read request body" }, false);
+      return;
+    }
+
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(body.text);
+    } catch {
+      writeJson(res, 400, { error: "Invalid JSON body" }, false);
+      return;
+    }
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+      writeJson(res, 400, { error: "Request body must be a JSON object" }, false);
+      return;
+    }
+    const { visibility, allowedEmails } = parsed as Record<string, unknown>;
+    if (visibility !== "public" && visibility !== "private") {
+      writeJson(res, 400, { error: "visibility must be \"public\" or \"private\"" }, false);
+      return;
+    }
+    if (!Array.isArray(allowedEmails)) {
+      writeJson(res, 400, { error: "allowedEmails must be an array of strings" }, false);
+      return;
+    }
+    const normalized = normalizeAllowedEmails(allowedEmails);
+    if (!normalized.ok) {
+      writeJson(res, 400, normalized, false);
+      return;
+    }
+
+    try {
+      store.set(appName, visibility, normalized.emails, auth.email ?? auth.userId);
+    } catch (err) {
+      console.error("[miniapp] app_access write failed:", err);
+      writeJson(res, 500, { error: "Internal Server Error" }, false);
+      return;
+    }
+    writeJson(res, 200, { app: summarizeApp(app.manifest, access) }, false);
   });
 }
 

@@ -13,12 +13,23 @@ app.bini59.dev 미니앱 플랫폼 (/apps 목록, /apps/<name>, /api/apps/<name>
 ## 관리자 페이지 (`/admin`)
 
 - `GET /admin`(및 `/admin/*` SPA fallback): 관리자 UI. `GET /api/admin/*`: JSON API
-  - `GET /api/admin/apps`: 등록된 앱 목록(`name`, `title`, `description`, `icon`, `visibility`, `manifestPath`) 읽기 전용
+  - `GET /api/admin/apps`: 등록된 앱 목록(`name`, `title`, `description`, `icon`, 유효 `visibility`, `manifestVisibility`, `allowedEmails`, `accessOverride`, `manifestPath`)
+  - `PUT /api/admin/apps/<name>/access`: `{ "visibility": "public" | "private", "allowedEmails": string[] }` (`Content-Type: application/json` 필수). 이메일은 형식 검증·소문자 정규화·중복 제거, 최대 100개
+  - `DELETE /api/admin/apps/<name>/access`: override 삭제 → manifest 기본값으로 복귀
   - `GET /api/admin/me`: 현재 관리자(`userId`, `email`, `emailVerified`, `role`)
 - 인가: 321 SSO `/verify` 응답의 `membership.status === "active"` && `membership.role === "admin"`만 허용
   - 미로그인: 페이지는 321 로그인으로 302, API는 401 / 권한 없음: 403 / 인증 서버 장애·미설정: 503
   - private 앱의 `AUTH_OWNER_USER_IDS`와는 별개 (owner라도 admin role이 없으면 403)
 - 응답은 모두 `Cache-Control: private, no-store`, GA4 미주입
+
+## 앱 공개 여부 / private 앱 접근 허용 (`app_access`)
+
+- `${DATA_DIR}/miniapp.db`의 `app_access(app_name PK, visibility, allowed_emails JSON, updated_at, updated_by)`에 관리자가 저장한 값이 manifest `visibility`보다 우선한다 (없으면 manifest 값). 재배포 없이 즉시 반영
+- 유효 visibility는 private 판정(`/apps/<name>/`, `/api/apps/<name>/*`), `/apps` 허브, `/api/apps`, GA4 기본 opt-out에 모두 쓰인다
+- private 앱 접근 허용 (321 `/verify` 기준):
+  - `membership.role === "admin"`(active), 또는 `AUTH_OWNER_USER_IDS`(active, 호환용)
+  - `emailVerified === true` && `email`(소문자)이 앱의 `allowed_emails`에 포함. `membership: null`(auto_provision 아님)도 허용, 멤버십이 있는데 `active`가 아니면 거부
+  - 그 외 403. `/apps` 허브는 private 앱을 접근 가능한 사용자에게만 노출한다
 - 예약 이름: `admin`, `api`는 앱 이름으로 쓸 수 없다 (`apps/admin/` 등은 경고 로그와 함께 레지스트리에서 제외)
 - 프론트: `web/admin` (React + Vite + Tailwind v4 + `@bini59/design`)
   - 빌드: `cd web/admin && pnpm install && pnpm build` -> `static/admin/`에 생성, **결과물을 커밋한다** (`apps/` 아래에 두지 않는다)
