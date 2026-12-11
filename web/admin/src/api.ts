@@ -1,3 +1,5 @@
+import type { AuthenticatedUser } from '@bini59/design'
+
 export type AppVisibility = 'public' | 'private'
 
 export interface AdminApp {
@@ -15,9 +17,8 @@ export interface AdminApp {
   manifestPath: string
 }
 
-export interface AdminMe {
-  userId: string
-  email: string | null
+/** `/api/admin/me`: 321 `/verify` 프로필 그대로 (AppShell `user` 로 바로 쓴다). */
+export interface AdminMe extends AuthenticatedUser {
   emailVerified: boolean
   role: string | null
 }
@@ -59,6 +60,10 @@ const getJson = <T>(path: string) => requestJson<T>(path)
 
 export const fetchApps = () => getJson<{ apps: AdminApp[] }>('/api/admin/apps').then((r) => r.apps)
 export const fetchMe = () => getJson<AdminMe>('/api/admin/me')
+
+/** 321 세션을 폐기하고(서버 간 호출) 다시 로그인할 321 URL 을 받는다. */
+export const logout = () =>
+  requestJson<{ ok: true; redirectTo: string }>('/api/admin/logout', { method: 'POST' }).then((r) => r.redirectTo)
 
 const accessPath = (name: string) => `/api/admin/apps/${encodeURIComponent(name)}/access`
 
