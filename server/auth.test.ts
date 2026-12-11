@@ -561,7 +561,7 @@ describe("private app & API 321 SSO protection", () => {
     assert.equal(verifyCount, 4);
   });
 
-  it("8) hides private apps on /apps hub when unauthenticated, shows them to the owner, and skips auth when no private apps exist", async () => {
+  it("8) hides private apps on /apps hub when unauthenticated, shows them to the owner, and skips auth when there is nothing user-specific", async () => {
     const withPriv = createTestAppsDir({ includePrivate: true });
     const pubOnly = createTestAppsDir({ includePrivate: false });
     cleanups.push(withPriv.cleanup, pubOnly.cleanup);
@@ -576,7 +576,12 @@ describe("private app & API 321 SSO protection", () => {
         const cookie = new Headers(init.headers).get("cookie");
         if (cookie === "sid=owner_sid") {
           return new Response(
-            JSON.stringify({ userId: "owner-1", membership: { status: "active" } }),
+            JSON.stringify({
+              userId: "owner-1",
+              name: "Owner <One>",
+              avatarUrl: "https://cdn.example.com/a.png?x=1&y=2",
+              membership: { status: "active" },
+            }),
             { status: 200 },
           );
         }
@@ -588,8 +593,15 @@ describe("private app & API 321 SSO protection", () => {
     const srvPubOnly = await startAuthServer({
       appsDir: pubOnly.appsDir,
       auth,
-      authFetch: async () => {
+      authFetch: async (_url, init) => {
         pubOnlyVerifyCalls++;
+        const cookie = new Headers(init.headers).get("cookie");
+        if (cookie === "sid=admin_sid") {
+          return new Response(
+            JSON.stringify({ userId: "admin-1", email: "admin@example.com", membership: { status: "active", role: "admin" } }),
+            { status: 200 },
+          );
+        }
         return new Response(null, { status: 500 });
       },
     });
@@ -601,7 +613,10 @@ describe("private app & API 321 SSO protection", () => {
       assert.equal(hubLocked.headers.get("cache-control"), "private, no-store");
       const lockedHtml = await hubLocked.text();
       assert.ok(!lockedHtml.includes('href="/apps/secret-app/"'));
-      assert.ok(!lockedHtml.includes("Private"));
+      assert.ok(!lockedHtml.includes("data-locked"));
+      assert.ok(lockedHtml.includes('data-hub-account="login"'));
+      assert.ok(lockedHtml.includes(`${VALID_ENV.AUTH_ORIGIN}/login?client_id=`));
+      assert.ok(lockedHtml.includes(encodeURIComponent(`${VALID_ENV.AUTH_APP_ORIGIN}/apps`)));
       assert.equal(privVerifyCalls, 0);
 
       // Authenticated owner on hub -> unlocked private card
@@ -611,18 +626,43 @@ describe("private app & API 321 SSO protection", () => {
       assert.equal(hubUnlocked.status, 200);
       assert.equal(hubUnlocked.headers.get("cache-control"), "private, no-store");
       const unlockedHtml = await hubUnlocked.text();
-      assert.ok(!unlockedHtml.includes('class="card card-locked"'));
       assert.ok(!unlockedHtml.includes("로그인 필요"));
-      assert.ok(unlockedHtml.includes('data-locked="false"'));
-      assert.ok(unlockedHtml.includes("🔓 Private"));
+      assert.ok(!unlockedHtml.includes('data-locked="true"'));
+      assert.ok(unlockedHtml.includes('data-app-name="secret-app" data-locked="false"'));
+      // 헤더: 아바타(이스케이프) + 로그인 링크 없음, admin role 아님 -> /admin 링크 없음
+      assert.ok(unlockedHtml.includes('data-hub-account="user"'));
+      assert.ok(unlockedHtml.includes('title="Owner &lt;One&gt;"'));
+      assert.ok(unlockedHtml.includes('src="https://cdn.example.com/a.png?x=1&amp;y=2"'));
+      assert.ok(!unlockedHtml.includes('data-hub-account="login"'));
+      assert.ok(!unlockedHtml.includes('href="/admin"'));
       assert.equal(privVerifyCalls, 1);
 
-      // Hub without any private apps makes zero auth calls
-      const hubPubOnly = await fetch(`${srvPubOnly.baseUrl}/apps`, {
+      // Hub without any private apps and without a session makes zero auth calls
+      const hubPubAnon = await fetch(`${srvPubOnly.baseUrl}/apps`);
+      assert.equal(hubPubAnon.status, 200);
+      assert.equal(hubPubAnon.headers.get("cache-control"), null);
+      assert.ok((await hubPubAnon.text()).includes('data-hub-account="login"'));
+      assert.equal(pubOnlyVerifyCalls, 0);
+
+      // With a session cookie the header is personalized (admin -> /admin link), so no-store
+      const hubPubAdmin = await fetch(`${srvPubOnly.baseUrl}/apps`, {
+        headers: { Cookie: "sid=admin_sid" },
+      });
+      assert.equal(hubPubAdmin.status, 200);
+      assert.equal(hubPubAdmin.headers.get("cache-control"), "private, no-store");
+      const adminHubHtml = await hubPubAdmin.text();
+      assert.ok(adminHubHtml.includes('href="/admin"'));
+      assert.ok(adminHubHtml.includes('title="admin@example.com"'));
+      assert.equal(pubOnlyVerifyCalls, 1);
+
+      // Auth upstream failure degrades to the anonymous header (still 200)
+      const hubPubBroken = await fetch(`${srvPubOnly.baseUrl}/apps`, {
         headers: { Cookie: "sid=some_sid" },
       });
-      assert.equal(hubPubOnly.status, 200);
-      assert.equal(pubOnlyVerifyCalls, 0);
+      assert.equal(hubPubBroken.status, 200);
+      assert.equal(hubPubBroken.headers.get("cache-control"), "private, no-store");
+      assert.ok((await hubPubBroken.text()).includes('data-hub-account="login"'));
+      assert.equal(pubOnlyVerifyCalls, 2);
     } finally {
       await srvWithPriv.close();
       await srvPubOnly.close();

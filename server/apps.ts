@@ -1,3 +1,4 @@
+import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 
@@ -303,43 +304,185 @@ function escapeHtml(value: string): string {
     .replaceAll("'", "&#39;");
 }
 
-export interface RenderHubOptions {
-  authenticated?: boolean;
+/** `web/admin/scripts/build-hub.mjs` 가 만든 허브 정적 산출물 (`static/hub/`). */
+export interface HubAssets {
+  /** 빌드된 hub.css 내용 (없으면 null: 스타일 없이 SSR 만 동작). */
+  css: string | null;
+  /** hub.css 내용 해시. `<link href="...?v=<hash>">` 캐시 무효화용. */
+  cssHash: string | null;
+  /** @bini59/design THEME_SCRIPT (첫 로드 테마 깜빡임 방지용 인라인 스크립트). */
+  themeScript: string | null;
 }
+
+export const HUB_CSS_PATH = "/static/hub/hub.css";
+
+function readOptionalFile(filePath: string): string | null {
+  try {
+    return fs.readFileSync(filePath, "utf8");
+  } catch {
+    return null;
+  }
+}
+
+export function loadHubAssets(hubDir: string): HubAssets {
+  const css = readOptionalFile(path.join(hubDir, "hub.css"));
+  const rawScript = readOptionalFile(path.join(hubDir, "theme-script.js"))?.trim() ?? "";
+  // <script> 안에 인라인하므로 태그를 닫을 수 있는 내용은 거부한다.
+  const themeScript = rawScript && !/<\/?script|<!--/i.test(rawScript) ? rawScript : null;
+  if (css === null) {
+    console.warn(`[miniapp] hub.css not found in ${hubDir}; /apps hub renders without styles`);
+  }
+  return {
+    css,
+    cssHash: css === null ? null : crypto.createHash("sha256").update(css).digest("hex").slice(0, 12),
+    themeScript,
+  };
+}
+
+/** 허브 헤더에 표시할 로그인 사용자 (321 `/verify` 신원에서 만든다). */
+export interface HubUser {
+  /** 표시 이름 (name → email → userId 순). */
+  label: string;
+  /** https 아바타 URL (없으면 이니셜). */
+  avatarUrl: string | null;
+  /** 321 admin role (active) 이면 `/admin` 링크를 보여 준다. */
+  isAdmin: boolean;
+}
+
+export interface RenderHubOptions {
+  /** true 면 목록의 private 앱은 접근 가능한 앱이다 (잠금 해제 표시). */
+  authenticated?: boolean;
+  /** 로그인 사용자. 있으면 헤더에 아바타(+admin 이면 `/admin`), 없으면 로그인 링크. */
+  user?: HubUser | null;
+  /** 321 로그인 URL (`return_to=/apps`). 인증 미설정이면 null → 로그인 링크 숨김. */
+  loginUrl?: string | null;
+  assets?: HubAssets | null;
+}
+
+export const HUB_LOGO_URL = "https://static.bini59.dev/logo/logo-32.png";
+/** 최근 연 앱 이름 배열 (최신순). 허브 전용 localStorage 키. */
+export const HUB_RECENT_STORAGE_KEY = "app:hub:recent";
+const HUB_RECENT_LIMIT = 4;
+
+const LOCK_ICON = `<svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>`;
+
+function isHttpsUrl(value: string | null): value is string {
+  if (!value) return false;
+  try {
+    return new URL(value).protocol === "https:";
+  } catch {
+    return false;
+  }
+}
+
+function initials(label: string): string {
+  return (Array.from(label.trim())[0] ?? "?").toUpperCase();
+}
+
+function renderHubAccount(user: HubUser | null, loginUrl: string | null): string {
+  if (user) {
+    const label = escapeHtml(user.label);
+    const avatar = isHttpsUrl(user.avatarUrl)
+      ? `<img src="${escapeHtml(user.avatarUrl)}" alt="" referrerpolicy="no-referrer" class="block size-full object-cover" />`
+      : `<span aria-hidden="true">${escapeHtml(initials(user.label))}</span>`;
+    const adminLink = user.isAdmin
+      ? `<a href="/admin" class="inline-flex h-8 items-center rounded-pill px-3 text-[13px] font-medium text-fg-2 no-underline hover:bg-panel hover:text-fg hover:no-underline">관리자</a>`
+      : "";
+    return `<div class="flex items-center gap-1.5" data-hub-account="user">
+          ${adminLink}
+          <span class="grid size-8 flex-none place-items-center overflow-hidden rounded-full border border-line bg-panel-2 text-[12px] font-semibold text-fg-2" title="${label}" role="img" aria-label="${label} 로그인됨">${avatar}</span>
+        </div>`;
+  }
+  if (loginUrl) {
+    return `<a href="${escapeHtml(loginUrl)}" class="inline-flex h-8 items-center rounded-pill border border-line bg-panel px-3.5 text-[13px] font-semibold text-fg no-underline hover:bg-panel-2 hover:no-underline" data-hub-account="login">로그인</a>`;
+  }
+  return "";
+}
+
+function renderHubTile(app: AppManifest, authenticated: boolean): string {
+  const href = `/apps/${encodeURIComponent(app.name)}/`;
+  const isPrivate = app.visibility === "private";
+  // 잠긴 private 앱: 링크는 그대로 두면 서버가 321 로그인으로 보낸 뒤 앱으로 돌아온다.
+  const isLocked = isPrivate && !authenticated;
+  const lockedAttr = isPrivate ? ` data-locked="${isLocked ? "true" : "false"}"` : "";
+  const label = isPrivate ? `${app.title} (비공개${isLocked ? ", 로그인 필요" : ""})` : app.title;
+  const lockBadge = isPrivate
+    ? `<span class="absolute -right-1 -bottom-1 grid size-5 place-items-center rounded-full border border-line bg-panel text-fg-2" title="비공개">${LOCK_ICON}</span>`
+    : "";
+  return `<li class="min-w-0">
+          <a href="${href}" data-app-name="${escapeHtml(app.name)}"${lockedAttr} aria-label="${escapeHtml(label)}" class="flex h-full flex-col items-center rounded-xl px-1.5 pt-3 pb-2.5 text-center text-fg no-underline transition-colors hover:bg-panel hover:no-underline sm:px-2${isLocked ? " opacity-50" : ""}">
+            <span class="relative grid size-[68px] flex-none place-items-center rounded-[20px] border border-line bg-panel-2 text-[34px] leading-none sm:size-[76px] sm:text-[38px]" aria-hidden="true">${escapeHtml(app.icon)}${lockBadge}</span>
+            <span class="mt-2.5 w-full truncate text-[13.5px] font-semibold tracking-[-0.01em] sm:text-[14px]">${escapeHtml(app.title)}</span>
+            <span class="mt-0.5 line-clamp-2 w-full text-[12px] leading-snug text-fg-3 sm:text-[12.5px]" data-hub-desc>${escapeHtml(app.description)}</span>
+          </a>
+        </li>`;
+}
+
+const HUB_SCRIPT = `(() => {
+  const KEY = ${JSON.stringify(HUB_RECENT_STORAGE_KEY)};
+  const LIMIT = ${HUB_RECENT_LIMIT};
+  const readRecent = () => {
+    try {
+      const v = JSON.parse(localStorage.getItem(KEY) || "[]");
+      return Array.isArray(v) ? v.filter((n) => typeof n === "string") : [];
+    } catch (e) {
+      return [];
+    }
+  };
+  const grid = document.querySelector("[data-hub-grid]");
+  const recent = document.querySelector("[data-hub-recent]");
+  const recentList = document.querySelector("[data-hub-recent-list]");
+  if (grid && recent && recentList) {
+    const tiles = new Map();
+    grid.querySelectorAll("a[data-app-name]").forEach((a) => tiles.set(a.dataset.appName, a.closest("li")));
+    // 지금 보이는 앱(가시성 규칙 적용 후)만 최근 행에 올린다.
+    readRecent()
+      .filter((name) => tiles.has(name))
+      .slice(0, LIMIT)
+      .forEach((name) => recentList.appendChild(tiles.get(name).cloneNode(true)));
+    if (recentList.children.length > 0) recent.hidden = false;
+  }
+  document.addEventListener("click", (e) => {
+    const target = e.target instanceof Element ? e.target : null;
+    const tile = target?.closest("a[data-app-name]");
+    if (!tile) return;
+    const name = tile.dataset.appName;
+    try {
+      const next = [name, ...readRecent().filter((n) => n !== name)].slice(0, 12);
+      localStorage.setItem(KEY, JSON.stringify(next));
+    } catch (err) {}
+    window.miniapp?.track("hub_open_app", { target_app: name });
+  });
+})();`;
+
+const GRID_COLS = "grid grid-cols-3 gap-x-2 gap-y-3 sm:grid-cols-4 sm:gap-x-3 lg:grid-cols-5";
 
 export function renderHubHtml(apps: AppManifest[], options: RenderHubOptions = {}): string {
   const authenticated = options.authenticated === true;
-  const cardsHtml =
+  const assets = options.assets ?? null;
+  const user = options.user ?? null;
+  const loginUrl = options.loginUrl ?? null;
+
+  const themeScriptTag = assets?.themeScript ? `\n    <script>${assets.themeScript}</script>` : "";
+  const cssTag =
+    assets?.css != null
+      ? `\n    <link rel="stylesheet" href="${HUB_CSS_PATH}${assets.cssHash ? `?v=${assets.cssHash}` : ""}" />`
+      : "";
+
+  const content =
     apps.length === 0
-      ? `<div class="empty">
-          <p class="empty-title">등록된 미니앱이 없습니다.</p>
-          <p class="empty-desc"><code>apps/_template/</code>을 복사해 새 미니앱을 추가해 보세요.</p>
+      ? `<div class="mt-6 rounded-xl border border-dashed border-line bg-panel px-6 py-10 text-center">
+          <p class="m-0 text-[15px] font-semibold text-fg">등록된 미니앱이 없습니다.</p>
+          <p class="mt-1.5 mb-0 text-[13px] text-fg-3"><code class="font-mono">apps/_template/</code>을 복사해 새 미니앱을 추가해 보세요.</p>
         </div>`
-      : `<div class="grid">
-${apps
-  .map((app) => {
-    const href = `/apps/${encodeURIComponent(app.name)}/`;
-    const isPrivate = app.visibility === "private";
-    const isLocked = isPrivate && !authenticated;
-    const cardClass = isLocked ? "card card-locked" : "card";
-    const lockedAttr = isPrivate ? ` data-locked="${isLocked ? "true" : "false"}"` : "";
-    const badgesHtml = isPrivate
-      ? isLocked
-        ? `<span class="card-badges"><span class="badge badge-private">🔒 Private</span><span class="badge badge-locked">로그인 필요</span></span>`
-        : `<span class="badge badge-private">🔓 Private</span>`
-      : `<span class="badge badge-public">Public</span>`;
-    return `          <a class="${cardClass}" href="${href}" data-app-name="${escapeHtml(app.name)}"${lockedAttr}>
-            <div class="card-header">
-              <span class="icon" aria-hidden="true">${escapeHtml(app.icon)}</span>
-              ${badgesHtml}
-            </div>
-            <h2 class="card-title">${escapeHtml(app.title)}</h2>
-            <p class="card-desc">${escapeHtml(app.description)}</p>
-            <span class="card-path">/apps/${escapeHtml(app.name)}/</span>
-          </a>`;
-  })
-  .join("\n")}
-        </div>`;
+      : `<section data-hub-recent hidden class="mb-4 border-b border-line pb-4">
+          <h2 class="mx-1.5 mt-0 mb-1 text-[12px] font-semibold text-fg-3">최근 사용</h2>
+          <ul data-hub-recent-list class="m-0 grid list-none grid-cols-4 gap-x-2 p-0 sm:gap-x-3 lg:grid-cols-5 [&_[data-hub-desc]]:hidden"></ul>
+        </section>
+        <h2 class="sr-only">미니앱</h2>
+        <ul data-hub-grid class="m-0 list-none p-0 ${GRID_COLS}">
+        ${apps.map((app) => renderHubTile(app, authenticated)).join("\n        ")}
+        </ul>`;
 
   return `<!doctype html>
 <html lang="ko">
@@ -347,191 +490,24 @@ ${apps
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>Apps — app.bini59.dev</title>
-    <style>
-      :root {
-        color-scheme: light dark;
-        --bg: #f8fafc;
-        --surface: #ffffff;
-        --border: #e2e8f0;
-        --border-hover: #6366f1;
-        --text: #0f172a;
-        --muted: #475569;
-        --subtle: #64748b;
-        --accent: #4f46e5;
-        --public-bg: #ecfdf5;
-        --public-text: #047857;
-        --private-bg: #fef3c7;
-        --private-text: #b45309;
-        --locked-bg: #f1f5f9;
-        --locked-text: #475569;
-      }
-      @media (prefers-color-scheme: dark) {
-        :root {
-          --bg: #0b1120;
-          --surface: #111827;
-          --border: #1f2937;
-          --border-hover: #818cf8;
-          --text: #f8fafc;
-          --muted: #94a3b8;
-          --subtle: #64748b;
-          --accent: #818cf8;
-          --public-bg: rgba(16, 185, 129, 0.16);
-          --public-text: #34d399;
-          --private-bg: rgba(245, 158, 11, 0.16);
-          --private-text: #fbbf24;
-          --locked-bg: rgba(148, 163, 184, 0.16);
-          --locked-text: #cbd5e1;
-        }
-      }
-      * {
-        box-sizing: border-box;
-      }
-      body {
-        margin: 0;
-        font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Noto Sans KR", sans-serif;
-        background: var(--bg);
-        color: var(--text);
-        line-height: 1.5;
-      }
-      .container {
-        max-width: 960px;
-        margin: 0 auto;
-        padding: 48px 20px 64px;
-      }
-      header {
-        margin-bottom: 32px;
-      }
-      .eyebrow {
-        margin: 0 0 6px;
-        font-size: 0.875rem;
-        font-weight: 600;
-        color: var(--accent);
-        letter-spacing: 0.02em;
-      }
-      h1 {
-        margin: 0 0 8px;
-        font-size: 2rem;
-        line-height: 1.2;
-      }
-      .subtitle {
-        margin: 0;
-        color: var(--muted);
-        font-size: 1rem;
-      }
-      .grid {
-        display: grid;
-        grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
-        gap: 16px;
-      }
-      .card {
-        display: flex;
-        flex-direction: column;
-        padding: 20px;
-        border-radius: 14px;
-        background: var(--surface);
-        border: 1px solid var(--border);
-        color: inherit;
-        text-decoration: none;
-        transition: border-color 0.15s ease, transform 0.15s ease, box-shadow 0.15s ease;
-      }
-      .card:hover {
-        border-color: var(--border-hover);
-        transform: translateY(-2px);
-        box-shadow: 0 8px 24px rgba(15, 23, 42, 0.08);
-      }
-      .card-locked {
-        border-style: dashed;
-      }
-      .card-locked .card-title,
-      .card-locked .card-desc {
-        opacity: 0.85;
-      }
-      .card-header {
-        display: flex;
-        align-items: center;
-        justify-content: space-between;
-        gap: 8px;
-        margin-bottom: 14px;
-      }
-      .card-badges {
-        display: inline-flex;
-        align-items: center;
-        gap: 6px;
-        flex-wrap: wrap;
-        justify-content: flex-end;
-      }
-      .icon {
-        font-size: 2rem;
-        line-height: 1;
-      }
-      .badge {
-        font-size: 0.75rem;
-        font-weight: 600;
-        padding: 2px 8px;
-        border-radius: 999px;
-      }
-      .badge-public {
-        background: var(--public-bg);
-        color: var(--public-text);
-      }
-      .badge-private {
-        background: var(--private-bg);
-        color: var(--private-text);
-      }
-      .badge-locked {
-        background: var(--locked-bg);
-        color: var(--locked-text);
-      }
-      .card-title {
-        margin: 0 0 6px;
-        font-size: 1.125rem;
-      }
-      .card-desc {
-        margin: 0 0 16px;
-        color: var(--muted);
-        font-size: 0.925rem;
-        flex: 1;
-      }
-      .card-path {
-        font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
-        font-size: 0.8rem;
-        color: var(--subtle);
-      }
-      .empty {
-        padding: 40px 24px;
-        text-align: center;
-        border-radius: 14px;
-        border: 1px dashed var(--border);
-        background: var(--surface);
-      }
-      .empty-title {
-        margin: 0 0 8px;
-        font-weight: 600;
-      }
-      .empty-desc {
-        margin: 0;
-        color: var(--muted);
-        font-size: 0.925rem;
-      }
-    </style>
+    <meta name="description" content="app.bini59.dev 미니앱 모음" />
+    <link rel="icon" type="image/png" sizes="32x32" href="${HUB_LOGO_URL}" />${themeScriptTag}${cssTag}
   </head>
-  <body>
-    <main class="container">
-      <header>
-        <p class="eyebrow">app.bini59.dev</p>
-        <h1>Mini Apps</h1>
-        <p class="subtitle">등록된 미니앱 목록 (${apps.length})</p>
+  <body class="min-h-dvh">
+    <div class="mx-auto max-w-[1040px] px-4 sm:px-8">
+      <header class="flex h-16 items-center gap-3">
+        <a href="/apps" class="flex min-w-0 items-center gap-2 text-fg no-underline hover:no-underline">
+          <img src="${HUB_LOGO_URL}" alt="" width="24" height="24" class="size-6 flex-none rounded-[7px]" />
+          <span class="truncate text-[14px] font-semibold tracking-[-0.01em]">app.bini59.dev</span>
+        </a>
+        <span class="flex-1"></span>
+        ${renderHubAccount(user, loginUrl)}
       </header>
-      ${cardsHtml}
-    </main>
-    <script>
-      document.addEventListener("click", (e) => {
-        const target = e.target instanceof Element ? e.target : null;
-        const card = target?.closest("a.card[data-app-name]");
-        if (!card) return;
-        window.miniapp?.track("hub_open_app", { target_app: card.dataset.appName });
-      });
-    </script>
+      <main class="pt-2 pb-16 sm:pt-6">
+        ${content}
+      </main>
+    </div>
+    <script>${HUB_SCRIPT}</script>
   </body>
 </html>
 `;

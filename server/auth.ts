@@ -32,6 +32,10 @@ export interface AuthIdentity {
   role: string | null;
   /** `membership.status` (멤버십이 없으면 null) */
   membershipStatus: string | null;
+  /** 표시 이름 (응답에 없으면 null). 허브 헤더 표시용, 인가에 쓰지 않는다. */
+  name?: string | null;
+  /** 아바타 URL (응답에 없으면 null). 허브 헤더 표시용, 인가에 쓰지 않는다. */
+  avatarUrl?: string | null;
 }
 
 /**
@@ -383,7 +387,7 @@ function parseIdentity(raw: unknown): AuthIdentity | null {
     return null;
   }
   const record = raw as Record<string, unknown>;
-  const { userId, email, emailVerified, membership } = record;
+  const { userId, email, emailVerified, membership, name, avatarUrl } = record;
   if (typeof userId !== "string" || userId.length === 0) {
     return null;
   }
@@ -402,6 +406,8 @@ function parseIdentity(raw: unknown): AuthIdentity | null {
     emailVerified: emailVerified === true,
     role,
     membershipStatus,
+    name: typeof name === "string" && name.trim().length > 0 ? name.trim() : null,
+    avatarUrl: typeof avatarUrl === "string" && avatarUrl.length > 0 ? avatarUrl : null,
   };
 }
 

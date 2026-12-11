@@ -1341,7 +1341,7 @@ describe("n2c-ads manifest, static UI, hub, GA4 opt-out & 321 SSO integration", 
       assert.equal(hubAuth.status, 200);
       const hubAuthHtml = await hubAuth.text();
       assert.ok(hubAuthHtml.includes('href="/apps/n2c-ads/"'));
-      assert.ok(hubAuthHtml.includes("🔓 Private"));
+      assert.ok(hubAuthHtml.includes('data-app-name="n2c-ads" data-locked="false"'));
       assert.ok(!hubAuthHtml.includes("로그인 필요"));
     } finally {
       await srv.close();

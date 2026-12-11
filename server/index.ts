@@ -15,7 +15,16 @@ import {
   parseRootRedirectHosts,
   shouldInjectAdsense,
 } from "./adsense.js";
-import { loadApps, renderHubHtml, resolveAppFile, type RegisteredApp } from "./apps.js";
+import {
+  HUB_CSS_PATH,
+  loadApps,
+  loadHubAssets,
+  renderHubHtml,
+  resolveAppFile,
+  type HubAssets,
+  type HubUser,
+  type RegisteredApp,
+} from "./apps.js";
 import {
   handleN2cAdsRequest,
   N2cAdsService,
@@ -24,11 +33,14 @@ import {
 import {
   AuthVerifier,
   buildLoginRedirectUrl,
+  extractSidCookies,
+  isActiveAdmin,
   loadAuthConfig,
   renderAuthUnavailableHtml,
   renderForbiddenHtml,
   type AuthConfig,
   type AuthFetch,
+  type AuthIdentity,
 } from "./auth.js";
 import {
   DEFAULT_PEPERO_TREE_SITE,
@@ -54,6 +66,8 @@ export interface ServerConfig {
   appsDir?: string;
   /** web/admin 빌드 결과 디렉터리 (기본 `<cwd>/static/admin`). */
   adminUiDir?: string;
+  /** /apps 허브 CSS·테마 스크립트 디렉터리 (기본 `<cwd>/static/hub`). */
+  hubAssetsDir?: string;
   ytGrowthIngestToken?: string;
   peperoTreeSite?: string;
   peperoTreeNow?: () => number;
@@ -704,6 +718,16 @@ export interface SiteOptions {
   adsensePublisherId?: string;
   /** Normalized hosts whose requests are 301-redirected to `CANONICAL_APP_ORIGIN`. */
   rootRedirectHosts?: readonly string[];
+  /** /apps 허브 스타일 (`static/hub`). 없으면 스타일 없이 렌더한다. */
+  hubAssets?: HubAssets;
+}
+
+function toHubUser(identity: AuthIdentity): HubUser {
+  return {
+    label: identity.name ?? identity.email ?? identity.userId,
+    avatarUrl: identity.avatarUrl ?? null,
+    isAdmin: isActiveAdmin(identity),
+  };
 }
 
 export function handleRequest(
@@ -785,6 +809,24 @@ export function handleRequest(
     return;
   }
 
+  if (pathname === HUB_CSS_PATH && isReadMethod) {
+    const css = siteOptions.hubAssets?.css;
+    if (css == null) {
+      sendJson(res, 404, { error: "Not Found" }, headOnly);
+      return;
+    }
+    const versioned =
+      siteOptions.hubAssets?.cssHash != null && url.searchParams.get("v") === siteOptions.hubAssets.cssHash;
+    res.writeHead(200, {
+      "Content-Type": "text/css; charset=utf-8",
+      "Content-Length": Buffer.byteLength(css),
+      "Cache-Control": versioned ? "public, max-age=31536000, immutable" : "public, max-age=300",
+      "X-Content-Type-Options": "nosniff",
+    });
+    res.end(headOnly ? undefined : css);
+    return;
+  }
+
   if (pathname === "/apps/" && isReadMethod) {
     sendRedirect(res, "/apps");
     return;
@@ -796,20 +838,39 @@ export function handleRequest(
       const { visibility, allowedEmails } = effective.get(app.manifest.name)!;
       return { manifest: { ...app.manifest, visibility }, allowedEmails };
     });
-    const hasPrivateApps = entries.some((entry) => entry.manifest.visibility === "private");
-    if (!hasPrivateApps) {
-      const rawHtml = renderHubHtml(entries.map((entry) => entry.manifest));
+    const authConfig = authVerifier.getConfig();
+    const loginUrl = authConfig ? buildLoginRedirectUrl(authConfig, "/apps") : null;
+    const renderHub = (
+      manifests: Parameters<typeof renderHubHtml>[0],
+      user: HubUser | null,
+      extraHeaders?: Record<string, string>,
+    ) => {
+      const rawHtml = renderHubHtml(manifests, {
+        authenticated: true,
+        user,
+        loginUrl,
+        assets: siteOptions.hubAssets,
+      });
       let html = injectAnalytics(rawHtml, {
         measurementId: ga4MeasurementId,
         appName: "hub",
       });
       html = injectAdsenseMeta(html, adsensePublisherId);
-      sendHtml(res, 200, html, headOnly);
+      sendHtml(res, 200, html, headOnly, extraHeaders);
+    };
+
+    const hasPrivateApps = entries.some((entry) => entry.manifest.visibility === "private");
+    const hasSession = authConfig !== null && extractSidCookies(req.headers.cookie).length > 0;
+    if (!hasPrivateApps && !hasSession) {
+      // 사용자별 내용이 없는 공개 허브: 인증 호출 없이 렌더 (캐시 헤더도 기존과 동일).
+      renderHub(
+        entries.map((entry) => entry.manifest),
+        null,
+      );
       return;
     }
 
-    // private 앱은 접근 가능한 사용자에게만 노출한다.
-    const authConfig = authVerifier.getConfig();
+    // private 앱은 접근 가능한 사용자에게만 노출하고, 헤더에 로그인 사용자를 표시한다.
     const privateEntries = entries.filter((entry) => entry.manifest.visibility === "private");
     void authVerifier
       .resolveRequestIdentity(req, (identity) =>
@@ -824,16 +885,11 @@ export function handleRequest(
             entry.manifest.visibility !== "private" ||
             (identity !== null && canAccessPrivateApp(authConfig, identity, entry.allowedEmails)),
         );
-        const rawHtml = renderHubHtml(
+        renderHub(
           visible.map((entry) => entry.manifest),
-          { authenticated: true },
+          identity ? toHubUser(identity) : null,
+          { "Cache-Control": "private, no-store" },
         );
-        let html = injectAnalytics(rawHtml, {
-          measurementId: ga4MeasurementId,
-          appName: "hub",
-        });
-        html = injectAdsenseMeta(html, adsensePublisherId);
-        sendHtml(res, 200, html, headOnly, { "Cache-Control": "private, no-store" });
       });
     return;
   }
@@ -958,6 +1014,7 @@ export function createServer(config: ServerConfig = loadConfig()): Server {
   const ga4MeasurementId = config.ga4MeasurementId?.trim() || undefined;
   const siteOptions: SiteOptions = {
     adsensePublisherId: parseAdsensePublisherId(config.adsensePublisherId),
+    hubAssets: loadHubAssets(path.resolve(config.hubAssetsDir ?? path.join(process.cwd(), "static", "hub"))),
     rootRedirectHosts: (config.rootRedirectHosts ?? DEFAULT_ROOT_REDIRECT_HOSTS)
       .map((h) => normalizeHost(h))
       // Never redirect the canonical host itself (would loop).
