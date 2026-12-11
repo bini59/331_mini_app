@@ -9,6 +9,9 @@ export const META_GRAPH_API_BASE = "https://graph.facebook.com/v21.0";
 export const CLARITY_INSIGHTS_URL =
   "https://www.clarity.ms/export-data/api/v1/project-live-insights?numOfDays=1&dimension1=Source&dimension2=Campaign&dimension3=Medium";
 export const CLARITY_DAILY_LIMIT = 8;
+export const CLARITY_TIMEOUT_MS = 90_000;
+export const CLARITY_MAX_SLOT_ATTEMPTS = 2;
+export const DEFAULT_CLARITY_RETRY_DELAY_MS = 2_500;
 export const DEFAULT_REFRESH_COOLDOWN_MS = 15_000;
 export const UPSTREAM_TIMEOUT_MS = 15_000;
 export const MAX_META_PAGES = 50;
@@ -37,7 +40,12 @@ export interface N2cAdsOptions {
   fetchImpl?: FetchLike;
   now?: () => number;
   refreshCooldownMs?: number;
+  clarityTimeoutMs?: number;
+  metaTimeoutMs?: number;
+  clarityRetryDelayMs?: number;
 }
+
+export type N2cAdsServiceOptions = N2cAdsOptions;
 
 export interface MetaKpiTotals {
   impressions: number;
@@ -185,6 +193,8 @@ export interface ClarityQuotaState {
   dailyCountsKst: Record<string, number>;
   dailyCountsUtc: Record<string, number>;
   lastAttemptSlot: string | null;
+  lastAttemptSlotAttempts: number;
+  lastAttemptRetryable?: boolean;
   lastSuccessSlot: string | null;
   lastAttemptAt: string | null;
   lastSuccessAt: string | null;
@@ -713,6 +723,8 @@ function emptyClarityQuotaState(): ClarityQuotaState {
     dailyCountsKst: {},
     dailyCountsUtc: {},
     lastAttemptSlot: null,
+    lastAttemptSlotAttempts: 0,
+    lastAttemptRetryable: false,
     lastSuccessSlot: null,
     lastAttemptAt: null,
     lastSuccessAt: null,
@@ -721,6 +733,13 @@ function emptyClarityQuotaState(): ClarityQuotaState {
     rateLimitedAt: null,
     lastError: null,
   };
+}
+
+function sleepMs(ms: number): Promise<void> {
+  return new Promise((resolve) => {
+    const timer = setTimeout(resolve, ms);
+    timer.unref?.();
+  });
 }
 
 function pruneDailyCounts(counts: Record<string, number>, cutoffDate: string): Record<string, number> {
@@ -747,6 +766,9 @@ export class N2cAdsService {
   private readonly fetchImpl: FetchLike;
   private readonly now: () => number;
   private readonly refreshCooldownMs: number;
+  private readonly clarityTimeoutMs: number;
+  private readonly metaTimeoutMs: number;
+  private readonly clarityRetryDelayMs: number;
 
   private metaInFlight: Promise<MetaCollectResult> | null = null;
   private clarityInFlight: Promise<ClarityCollectResult> | null = null;
@@ -771,6 +793,9 @@ export class N2cAdsService {
     this.fetchImpl = options.fetchImpl ?? fetch;
     this.now = options.now ?? (() => Date.now());
     this.refreshCooldownMs = options.refreshCooldownMs ?? DEFAULT_REFRESH_COOLDOWN_MS;
+    this.clarityTimeoutMs = options.clarityTimeoutMs ?? CLARITY_TIMEOUT_MS;
+    this.metaTimeoutMs = options.metaTimeoutMs ?? UPSTREAM_TIMEOUT_MS;
+    this.clarityRetryDelayMs = Math.max(0, options.clarityRetryDelayMs ?? DEFAULT_CLARITY_RETRY_DELAY_MS);
   }
 
   private getSecrets(): string[] {
@@ -927,7 +952,7 @@ export class N2cAdsService {
             Authorization: `Bearer ${this.metaAccessToken}`,
             Accept: "application/json",
           },
-          signal: AbortSignal.timeout(UPSTREAM_TIMEOUT_MS),
+          signal: AbortSignal.timeout(this.metaTimeoutMs),
         });
       } catch (err) {
         throw new Error(`Meta request failed: ${sanitizeError(err, secrets)}`);
@@ -1288,11 +1313,8 @@ export class N2cAdsService {
   private async runClarityCollection(): Promise<ClarityCollectResult> {
     const secrets = this.getSecrets();
     const nowMs = this.now();
-    const nowIso = new Date(nowMs).toISOString();
-    const kstDate = formatKstDate(nowMs);
-    const utcDate = formatUtcDate(nowMs);
     const kstSlot = formatKstClaritySlot(nowMs);
-    const nextSlotAt = new Date(getNextClaritySlotMs(nowMs)).toISOString();
+    const initialNextSlotAt = new Date(getNextClaritySlotMs(nowMs)).toISOString();
 
     const loaded = readJsonSafe<ClarityQuotaState>(this.clarityQuotaPath, secrets);
     const quota: ClarityQuotaState = {
@@ -1300,87 +1322,212 @@ export class N2cAdsService {
       ...(loaded ?? {}),
     };
 
+    const sameSlot = quota.lastAttemptSlot === kstSlot;
+    if (!sameSlot) {
+      quota.lastAttemptSlotAttempts = 0;
+      quota.lastAttemptRetryable = false;
+    } else if (
+      typeof loaded?.lastAttemptSlotAttempts !== "number" ||
+      !Number.isFinite(loaded.lastAttemptSlotAttempts) ||
+      loaded.lastAttemptSlotAttempts < 0
+    ) {
+      // Pre-existing quota files without lastAttemptSlotAttempts are treated as exhausted for the current slot.
+      quota.lastAttemptSlotAttempts = CLARITY_MAX_SLOT_ATTEMPTS;
+      quota.lastAttemptRetryable = false;
+    } else {
+      quota.lastAttemptSlotAttempts = Math.floor(loaded.lastAttemptSlotAttempts);
+    }
+
     const cutoffKst = formatKstDate(nowMs - QUOTA_RETENTION_DAYS * 24 * HOUR_MS);
     const cutoffUtc = formatUtcDate(nowMs - QUOTA_RETENTION_DAYS * 24 * HOUR_MS);
     quota.dailyCountsKst = pruneDailyCounts(quota.dailyCountsKst, cutoffKst);
     quota.dailyCountsUtc = pruneDailyCounts(quota.dailyCountsUtc, cutoffUtc);
 
-    if (quota.lastAttemptSlot === kstSlot) {
+    if (
+      quota.lastSuccessSlot === kstSlot ||
+      (sameSlot && quota.rateLimited) ||
+      (sameSlot && quota.lastAttemptSlotAttempts >= CLARITY_MAX_SLOT_ATTEMPTS) ||
+      (sameSlot && quota.lastAttemptSlotAttempts > 0 && quota.lastAttemptRetryable !== true)
+    ) {
       return { ok: false, skipped: true, reason: "slot_already_attempted" };
     }
 
-    const countKst = quota.dailyCountsKst[kstDate] ?? 0;
-    const countUtc = quota.dailyCountsUtc[utcDate] ?? 0;
-    if (countKst >= CLARITY_DAILY_LIMIT || countUtc >= CLARITY_DAILY_LIMIT) {
-      quota.nextSlotAt = nextSlotAt;
+    const initialKstDate = formatKstDate(nowMs);
+    const initialUtcDate = formatUtcDate(nowMs);
+    if (
+      (quota.dailyCountsKst[initialKstDate] ?? 0) >= CLARITY_DAILY_LIMIT ||
+      (quota.dailyCountsUtc[initialUtcDate] ?? 0) >= CLARITY_DAILY_LIMIT
+    ) {
+      quota.nextSlotAt = initialNextSlotAt;
       this.tryWriteJsonAtomic(this.clarityQuotaPath, quota);
       return { ok: false, skipped: true, reason: "daily_quota_reached" };
     }
 
-    // Persist quota increment BEFORE issuing the outbound HTTP request so restarts never bypass it.
-    quota.dailyCountsKst[kstDate] = countKst + 1;
-    quota.dailyCountsUtc[utcDate] = countUtc + 1;
-    quota.lastAttemptSlot = kstSlot;
-    quota.lastAttemptAt = nowIso;
-    quota.nextSlotAt = nextSlotAt;
-    writeJsonAtomic(this.clarityQuotaPath, quota);
+    let lastErrorMsg = quota.lastError ?? "Clarity collection failed";
 
-    try {
-      const response = await this.fetchImpl(CLARITY_INSIGHTS_URL, {
-        method: "GET",
-        headers: {
-          Authorization: `Bearer ${this.clarityToken}`,
-          Accept: "application/json",
-        },
-        signal: AbortSignal.timeout(UPSTREAM_TIMEOUT_MS),
-      });
+    while (quota.lastAttemptSlotAttempts < CLARITY_MAX_SLOT_ATTEMPTS) {
+      const attemptNowMs = this.now();
+      const attemptIso = new Date(attemptNowMs).toISOString();
+      const kstDate = formatKstDate(attemptNowMs);
+      const utcDate = formatUtcDate(attemptNowMs);
+      const attemptSlot = formatKstClaritySlot(attemptNowMs);
+      const attemptNextSlotAt = new Date(getNextClaritySlotMs(attemptNowMs)).toISOString();
+      const countKst = quota.dailyCountsKst[kstDate] ?? 0;
+      const countUtc = quota.dailyCountsUtc[utcDate] ?? 0;
+
+      if (
+        attemptSlot !== kstSlot ||
+        countKst >= CLARITY_DAILY_LIMIT ||
+        countUtc >= CLARITY_DAILY_LIMIT
+      ) {
+        quota.lastAttemptRetryable = false;
+        this.tryWriteJsonAtomic(this.clarityQuotaPath, quota);
+        console.error(`[n2c-ads] Clarity collection failed: ${lastErrorMsg}`);
+        return { ok: false, error: lastErrorMsg };
+      }
+
+      // Persist quota increment and slot attempt count BEFORE issuing the outbound HTTP request so restarts never bypass it.
+      quota.dailyCountsKst[kstDate] = countKst + 1;
+      quota.dailyCountsUtc[utcDate] = countUtc + 1;
+      quota.lastAttemptSlot = kstSlot;
+      quota.lastAttemptSlotAttempts += 1;
+      quota.lastAttemptRetryable = quota.lastAttemptSlotAttempts < CLARITY_MAX_SLOT_ATTEMPTS;
+      quota.lastAttemptAt = attemptIso;
+      quota.nextSlotAt = attemptNextSlotAt;
+      quota.rateLimited = false;
+      quota.rateLimitedAt = null;
+      writeJsonAtomic(this.clarityQuotaPath, quota);
+
+      const handleRetryableFailure = async (err: unknown): Promise<ClarityCollectResult | null> => {
+        const errorMsg = sanitizeError(err, secrets);
+        lastErrorMsg = errorMsg;
+
+        const postNowMs = this.now();
+        const postKstDate = formatKstDate(postNowMs);
+        const postUtcDate = formatUtcDate(postNowMs);
+        const postSlot = formatKstClaritySlot(postNowMs);
+        const postNextSlotAt = new Date(getNextClaritySlotMs(postNowMs)).toISOString();
+
+        const willRetry =
+          quota.lastAttemptSlotAttempts < CLARITY_MAX_SLOT_ATTEMPTS &&
+          (quota.dailyCountsKst[postKstDate] ?? 0) < CLARITY_DAILY_LIMIT &&
+          (quota.dailyCountsUtc[postUtcDate] ?? 0) < CLARITY_DAILY_LIMIT &&
+          postSlot === kstSlot;
+
+        quota.rateLimited = false;
+        quota.lastAttemptRetryable = willRetry;
+        quota.nextSlotAt = postNextSlotAt;
+        quota.lastError = errorMsg;
+        this.tryWriteJsonAtomic(this.clarityQuotaPath, quota);
+
+        if (willRetry) {
+          console.warn(
+            `[n2c-ads] Clarity attempt ${quota.lastAttemptSlotAttempts}/${CLARITY_MAX_SLOT_ATTEMPTS} failed (${errorMsg}); retrying in ${this.clarityRetryDelayMs}ms`,
+          );
+          if (this.clarityRetryDelayMs > 0) {
+            await sleepMs(this.clarityRetryDelayMs);
+          }
+          return null;
+        }
+
+        console.error(`[n2c-ads] Clarity collection failed: ${errorMsg}`);
+        return { ok: false, error: errorMsg };
+      };
+
+      let response: Response;
+      try {
+        response = await this.fetchImpl(CLARITY_INSIGHTS_URL, {
+          method: "GET",
+          headers: {
+            Authorization: `Bearer ${this.clarityToken}`,
+            Accept: "application/json",
+          },
+          signal: AbortSignal.timeout(this.clarityTimeoutMs),
+        });
+      } catch (err) {
+        const terminal = await handleRetryableFailure(err);
+        if (terminal) return terminal;
+        continue;
+      }
 
       if (response.status === 429) {
         const msg = "Clarity API rate limited (HTTP 429); waiting until next 3-hour KST slot";
         quota.rateLimited = true;
-        quota.rateLimitedAt = nowIso;
-        quota.nextSlotAt = nextSlotAt;
+        quota.rateLimitedAt = attemptIso;
+        quota.lastAttemptRetryable = false;
+        quota.nextSlotAt = attemptNextSlotAt;
         quota.lastError = msg;
         this.tryWriteJsonAtomic(this.clarityQuotaPath, quota);
         console.warn(`[n2c-ads] ${msg}`);
         return { ok: false, rateLimited: true, error: msg };
       }
 
-      const rawText = await response.text();
       if (!response.ok) {
-        throw new Error(
-          `Clarity API HTTP ${response.status}: ${redactSecrets(rawText.slice(0, 200), secrets)}`,
+        let rawErrorText = "";
+        try {
+          rawErrorText = await response.text();
+        } catch {
+          rawErrorText = "";
+        }
+        const errorMsg = sanitizeError(
+          new Error(
+            `Clarity API HTTP ${response.status}: ${redactSecrets(rawErrorText.slice(0, 200), secrets)}`,
+          ),
+          secrets,
         );
+        console.error(`[n2c-ads] Clarity collection failed: ${errorMsg}`);
+        quota.rateLimited = false;
+        quota.lastAttemptRetryable = false;
+        quota.nextSlotAt = attemptNextSlotAt;
+        quota.lastError = errorMsg;
+        this.tryWriteJsonAtomic(this.clarityQuotaPath, quota);
+        return { ok: false, error: errorMsg };
       }
 
-      let parsed: unknown;
+      let rawText: string;
       try {
-        parsed = JSON.parse(rawText);
-      } catch {
-        throw new Error("Clarity API returned invalid JSON");
+        rawText = await response.text();
+      } catch (err) {
+        const terminal = await handleRetryableFailure(err);
+        if (terminal) return terminal;
+        continue;
       }
 
-      const snapshot = parseClarityResponse(parsed, nowIso);
-      writeJsonAtomic(this.latestClarityPath, snapshot);
+      const completedIso = new Date(this.now()).toISOString();
+      try {
+        let parsed: unknown;
+        try {
+          parsed = JSON.parse(rawText);
+        } catch {
+          throw new Error("Clarity API returned invalid JSON");
+        }
 
-      quota.rateLimited = false;
-      quota.rateLimitedAt = null;
-      quota.lastError = null;
-      quota.lastSuccessSlot = kstSlot;
-      quota.lastSuccessAt = nowIso;
-      quota.nextSlotAt = nextSlotAt;
-      writeJsonAtomic(this.clarityQuotaPath, quota);
+        const snapshot = parseClarityResponse(parsed, completedIso);
+        writeJsonAtomic(this.latestClarityPath, snapshot);
 
-      return { ok: true, snapshot };
-    } catch (err) {
-      const errorMsg = sanitizeError(err, secrets);
-      console.error(`[n2c-ads] Clarity collection failed: ${errorMsg}`);
-      quota.rateLimited = false;
-      quota.nextSlotAt = nextSlotAt;
-      quota.lastError = errorMsg;
-      this.tryWriteJsonAtomic(this.clarityQuotaPath, quota);
-      return { ok: false, error: errorMsg };
+        quota.rateLimited = false;
+        quota.rateLimitedAt = null;
+        quota.lastAttemptRetryable = false;
+        quota.lastError = null;
+        quota.lastSuccessSlot = kstSlot;
+        quota.lastSuccessAt = completedIso;
+        quota.nextSlotAt = attemptNextSlotAt;
+        writeJsonAtomic(this.clarityQuotaPath, quota);
+
+        return { ok: true, snapshot };
+      } catch (err) {
+        const errorMsg = sanitizeError(err, secrets);
+        console.error(`[n2c-ads] Clarity collection failed: ${errorMsg}`);
+        quota.rateLimited = false;
+        quota.lastAttemptRetryable = false;
+        quota.nextSlotAt = attemptNextSlotAt;
+        quota.lastError = errorMsg;
+        this.tryWriteJsonAtomic(this.clarityQuotaPath, quota);
+        return { ok: false, error: errorMsg };
+      }
     }
+
+    return { ok: false, error: lastErrorMsg };
   }
 
   private loadHourlyPoints(): MetaHourlyPoint[] {

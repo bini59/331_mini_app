@@ -4,9 +4,12 @@ import type { AddressInfo } from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { describe, it } from "node:test";
+import vm from "node:vm";
 import {
   CLARITY_DAILY_LIMIT,
   CLARITY_INSIGHTS_URL,
+  CLARITY_MAX_SLOT_ATTEMPTS,
+  CLARITY_TIMEOUT_MS,
   formatKstClaritySlot,
   formatKstHourKey,
   getNextClaritySlotMs,
@@ -16,6 +19,8 @@ import {
   parseKrwAmount,
   redactSecrets,
   sanitizeError,
+  UPSTREAM_TIMEOUT_MS,
+  type ClarityQuotaState,
   type FetchLike,
   type N2cAdsSummaryResponse,
 } from "./apps/n2c-ads.js";
@@ -1343,5 +1348,709 @@ describe("n2c-ads manifest, static UI, hub, GA4 opt-out & 321 SSO integration", 
       await srv.close();
       fs.rmSync(dataDir, { recursive: true, force: true });
     }
+  });
+});
+
+function createAbortAwareDelayedFetch(
+  delayMs: number,
+  onResponse: (url: string, init?: RequestInit) => Response,
+): FetchLike {
+  return (url, init) =>
+    new Promise<Response>((resolve, reject) => {
+      const signal = init?.signal;
+      if (signal?.aborted) {
+        reject(signal.reason ?? new DOMException("The operation was aborted due to timeout", "TimeoutError"));
+        return;
+      }
+      const onAbort = () => {
+        clearTimeout(timer);
+        reject(signal?.reason ?? new DOMException("The operation was aborted due to timeout", "TimeoutError"));
+      };
+      const timer = setTimeout(() => {
+        signal?.removeEventListener("abort", onAbort);
+        resolve(onResponse(url, init));
+      }, delayMs);
+      signal?.addEventListener("abort", onAbort, { once: true });
+    });
+}
+
+describe("n2c-ads Clarity 90s timeout separation & single same-slot retry", () => {
+  it("exposes CLARITY_TIMEOUT_MS=90_000 and UPSTREAM_TIMEOUT_MS=15_000 and wires default AbortSignal timeouts", async () => {
+    assert.equal(CLARITY_TIMEOUT_MS, 90_000);
+    assert.equal(UPSTREAM_TIMEOUT_MS, 15_000);
+
+    const dataDir = makeTempDir();
+    const nowMs = Date.parse("2026-12-10T03:05:00.000Z");
+    const observedTimeouts: Array<{ kind: "clarity" | "meta"; ms: number }> = [];
+    const origTimeout = AbortSignal.timeout;
+
+    let currentKind: "clarity" | "meta" = "clarity";
+    AbortSignal.timeout = ((ms: number) => {
+      observedTimeouts.push({ kind: currentKind, ms });
+      return origTimeout.call(AbortSignal, ms);
+    }) as typeof AbortSignal.timeout;
+
+    const baseMeta = createMetaFixtureFetch();
+    const svc = new N2cAdsService({
+      dataDir,
+      metaAccessToken: "m-tok",
+      metaAdAccountId: "act_2445241816226761",
+      clarityToken: "c-tok",
+      now: () => nowMs,
+      fetchImpl: async (url, init) => {
+        if (url.startsWith("https://www.clarity.ms/")) {
+          return jsonResponse(createClarityFixturePayload());
+        }
+        return baseMeta.fetchImpl(url, init);
+      },
+    });
+
+    try {
+      currentKind = "clarity";
+      const clarityRes = await svc.collectClarity();
+      assert.equal(clarityRes.ok, true);
+
+      currentKind = "meta";
+      const metaRes = await svc.collectMeta();
+      assert.equal(metaRes.ok, true);
+
+      const clarityTimeouts = observedTimeouts.filter((t) => t.kind === "clarity").map((t) => t.ms);
+      const metaTimeouts = observedTimeouts.filter((t) => t.kind === "meta").map((t) => t.ms);
+      assert.deepEqual(clarityTimeouts, [90_000]);
+      assert.equal(metaTimeouts.length, 7);
+      assert.ok(metaTimeouts.every((ms) => ms === 15_000));
+    } finally {
+      AbortSignal.timeout = origTimeout;
+      fs.rmSync(dataDir, { recursive: true, force: true });
+    }
+  });
+
+  it("allows slow Clarity response past Meta timeout boundary while Meta still aborts at its own timeout", async () => {
+    const dataDir = makeTempDir();
+    const nowMs = Date.parse("2026-12-10T03:05:00.000Z");
+    let clarityCalls = 0;
+    let metaCalls = 0;
+
+    const origError = console.error;
+    console.error = () => {};
+
+    try {
+      const svc = new N2cAdsService({
+        dataDir,
+        metaAccessToken: "m-tok",
+        metaAdAccountId: "act_2445241816226761",
+        clarityToken: "c-tok",
+        clarityTimeoutMs: 300,
+        metaTimeoutMs: 60,
+        clarityRetryDelayMs: 0,
+        now: () => nowMs,
+        fetchImpl: (url, init) => {
+          if (url.startsWith("https://www.clarity.ms/")) {
+            clarityCalls += 1;
+          } else {
+            metaCalls += 1;
+          }
+          return createAbortAwareDelayedFetch(120, (reqUrl) => {
+            if (reqUrl.startsWith("https://www.clarity.ms/")) {
+              return jsonResponse(createClarityFixturePayload());
+            }
+            // Return valid minimal JSON for Meta if it hadn't aborted
+            return jsonResponse({ data: [] });
+          })(url, init);
+        },
+      });
+
+      const clarityRes = await svc.collectClarity();
+      assert.equal(clarityRes.ok, true, "Clarity response slower than Meta timeout must succeed within Clarity timeout");
+      assert.equal(clarityCalls, 1);
+      const savedClarity = JSON.parse(
+        fs.readFileSync(path.join(dataDir, "n2c-ads", "latest-clarity.json"), "utf8"),
+      ) as { totals: { totalSessionCount: number } };
+      assert.equal(savedClarity.totals.totalSessionCount, 150);
+
+      const metaRes = await svc.collectMeta();
+      assert.equal(metaRes.ok, false, "Meta must still abort at metaTimeoutMs");
+      if (metaRes.ok) throw new Error("expected meta timeout");
+      assert.match(metaRes.error, /timeout|aborted/i);
+      assert.ok(metaCalls >= 1);
+    } finally {
+      console.error = origError;
+      fs.rmSync(dataDir, { recursive: true, force: true });
+    }
+  });
+
+  it("retries once in the same slot on timeout and succeeds on 2nd attempt, consuming 2 daily quota units", async () => {
+    const dataDir = makeTempDir();
+    const nowMs = Date.parse("2026-12-10T03:05:00.000Z"); // 12:05 KST
+    let fetchCount = 0;
+
+    const origWarn = console.warn;
+    console.warn = () => {};
+
+    try {
+      const svc = new N2cAdsService({
+        dataDir,
+        clarityToken: "c-tok-retry-ok",
+        clarityTimeoutMs: 40,
+        clarityRetryDelayMs: 0,
+        now: () => nowMs,
+        fetchImpl: (url, init) => {
+          fetchCount += 1;
+          if (fetchCount === 1) {
+            return createAbortAwareDelayedFetch(200, () => jsonResponse(createClarityFixturePayload()))(url, init);
+          }
+          return Promise.resolve(jsonResponse(createClarityFixturePayload()));
+        },
+      });
+
+      const res = await svc.collectClarity();
+      assert.equal(res.ok, true);
+      assert.equal(fetchCount, 2);
+
+      const quotaPath = path.join(dataDir, "n2c-ads", "clarity-quota.json");
+      const quota = JSON.parse(fs.readFileSync(quotaPath, "utf8")) as ClarityQuotaState;
+      assert.equal(quota.dailyCountsKst["2026-12-10"], 2);
+      assert.equal(quota.dailyCountsUtc["2026-12-10"], 2);
+      assert.equal(quota.lastAttemptSlotAttempts, 2);
+      assert.equal(quota.lastSuccessSlot, "2026-12-10T12");
+      assert.equal(quota.lastSuccessAt, new Date(nowMs).toISOString());
+      assert.equal(quota.lastError, null);
+
+      const dup = await svc.collectClarity();
+      assert.equal(dup.ok, false);
+      assert.equal("reason" in dup && dup.reason, "slot_already_attempted");
+      assert.equal(fetchCount, 2);
+    } finally {
+      console.warn = origWarn;
+      fs.rmSync(dataDir, { recursive: true, force: true });
+    }
+  });
+
+  it("retries once in the same slot on network error and succeeds on 2nd attempt", async () => {
+    const dataDir = makeTempDir();
+    const nowMs = Date.parse("2026-12-10T03:05:00.000Z");
+    let fetchCount = 0;
+
+    const origWarn = console.warn;
+    console.warn = () => {};
+
+    try {
+      const svc = new N2cAdsService({
+        dataDir,
+        clarityToken: "c-tok-net-retry",
+        clarityRetryDelayMs: 0,
+        now: () => nowMs,
+        fetchImpl: async () => {
+          fetchCount += 1;
+          if (fetchCount === 1) {
+            throw new TypeError("fetch failed");
+          }
+          return jsonResponse(createClarityFixturePayload());
+        },
+      });
+
+      const res = await svc.collectClarity();
+      assert.equal(res.ok, true);
+      assert.equal(fetchCount, 2);
+
+      const summary = svc.getSummary();
+      assert.equal(summary.clarity.lastError, null);
+      assert.equal(summary.clarity.quota.count, 2);
+      assert.ok(summary.clarity.lastCollectedAt);
+    } finally {
+      console.warn = origWarn;
+      fs.rmSync(dataDir, { recursive: true, force: true });
+    }
+  });
+
+  it("stops after max 1 retry (2 total attempts) when both timeout/network fail and blocks further calls in same slot across restarts", async () => {
+    const dataDir2 = makeTempDir();
+    const nowMs = Date.parse("2026-12-10T03:05:00.000Z");
+    let fetchCount = 0;
+
+    const origWarn = console.warn;
+    const origError = console.error;
+    console.warn = () => {};
+    console.error = () => {};
+    try {
+      const countingFetch: FetchLike = (url, init) => {
+        fetchCount += 1;
+        return createAbortAwareDelayedFetch(150, () => jsonResponse(createClarityFixturePayload()))(url, init);
+      };
+
+      const svc1 = new N2cAdsService({
+        dataDir: dataDir2,
+        clarityToken: "c-tok-both-fail",
+        clarityTimeoutMs: 30,
+        clarityRetryDelayMs: 0,
+        now: () => nowMs,
+        fetchImpl: countingFetch,
+      });
+
+      const res1 = await svc1.collectClarity();
+      assert.equal(res1.ok, false);
+      if (res1.ok || ("skipped" in res1 && res1.skipped)) {
+        throw new Error("expected terminal failure result");
+      }
+      assert.equal(fetchCount, CLARITY_MAX_SLOT_ATTEMPTS);
+      assert.match(res1.error, /timeout|aborted/i);
+
+      const quotaPath = path.join(dataDir2, "n2c-ads", "clarity-quota.json");
+      const quota = JSON.parse(fs.readFileSync(quotaPath, "utf8")) as ClarityQuotaState;
+      assert.equal(quota.lastAttemptSlotAttempts, 2);
+      assert.equal(quota.dailyCountsKst["2026-12-10"], 2);
+      assert.equal(quota.lastSuccessAt, null);
+      assert.ok(quota.lastError);
+
+      // Restarting in the same slot must skip without fetching
+      const svcRestarted = new N2cAdsService({
+        dataDir: dataDir2,
+        clarityToken: "c-tok-both-fail",
+        clarityTimeoutMs: 30,
+        clarityRetryDelayMs: 0,
+        now: () => nowMs + 60_000,
+        fetchImpl: countingFetch,
+      });
+      const resRestarted = await svcRestarted.collectClarity();
+      assert.equal(resRestarted.ok, false);
+      assert.equal("reason" in resRestarted && resRestarted.reason, "slot_already_attempted");
+      assert.equal(fetchCount, 2);
+    } finally {
+      console.warn = origWarn;
+      console.error = origError;
+      fs.rmSync(dataDir2, { recursive: true, force: true });
+    }
+  });
+
+  it("does not retry when the 1st attempt was already the 8th daily call (KST or UTC)", async () => {
+    const origWarn = console.warn;
+    const origError = console.error;
+    console.warn = () => {};
+    console.error = () => {};
+
+    for (const tzField of ["dailyCountsKst", "dailyCountsUtc"] as const) {
+      const dataDir = makeTempDir();
+      const nowMs = Date.parse("2026-12-10T03:05:00.000Z"); // 2026-12-10 in both KST and UTC
+      const quotaPath = path.join(dataDir, "n2c-ads", "clarity-quota.json");
+      fs.mkdirSync(path.dirname(quotaPath), { recursive: true });
+      fs.writeFileSync(
+        quotaPath,
+        JSON.stringify(
+          {
+            dailyCountsKst: tzField === "dailyCountsKst" ? { "2026-12-10": 7 } : { "2026-12-10": 1 },
+            dailyCountsUtc: tzField === "dailyCountsUtc" ? { "2026-12-10": 7 } : { "2026-12-10": 1 },
+            lastAttemptSlot: "2026-12-10T09",
+            lastAttemptSlotAttempts: 1,
+            lastSuccessSlot: "2026-12-10T09",
+            lastAttemptAt: "2026-12-10T00:05:00.000Z",
+            lastSuccessAt: "2026-12-10T00:05:00.000Z",
+            nextSlotAt: "2026-12-10T03:00:00.000Z",
+            rateLimited: false,
+            rateLimitedAt: null,
+            lastError: null,
+          },
+          null,
+          2,
+        ),
+        "utf8",
+      );
+
+      let fetchCount = 0;
+      try {
+        const svc = new N2cAdsService({
+          dataDir,
+          clarityToken: "c-tok-limit8",
+          clarityTimeoutMs: 30,
+          clarityRetryDelayMs: 0,
+          now: () => nowMs,
+          fetchImpl: (url, init) => {
+            fetchCount += 1;
+            return createAbortAwareDelayedFetch(150, () => jsonResponse(createClarityFixturePayload()))(url, init);
+          },
+        });
+
+        const res = await svc.collectClarity();
+        assert.equal(res.ok, false);
+        assert.equal(fetchCount, 1, `must not retry past daily limit 8 (${tzField})`);
+
+        const quota = JSON.parse(fs.readFileSync(quotaPath, "utf8")) as ClarityQuotaState;
+        assert.equal(quota[tzField]["2026-12-10"], 8);
+        assert.equal(quota.lastAttemptSlotAttempts, 1);
+        assert.ok(quota.lastError);
+      } finally {
+        fs.rmSync(dataDir, { recursive: true, force: true });
+      }
+    }
+
+    console.warn = origWarn;
+    console.error = origError;
+  });
+
+  it("never retries on HTTP 429, HTTP 4xx, or invalid JSON, even when clarityRetryDelayMs is 0", async () => {
+    const origWarn = console.warn;
+    const origError = console.error;
+    console.warn = () => {};
+    console.error = () => {};
+
+    const scenarios: Array<{
+      name: string;
+      responseFactory: () => Response;
+      expectRateLimited: boolean;
+    }> = [
+      {
+        name: "HTTP 429",
+        responseFactory: () => new Response("Too Many Requests", { status: 429 }),
+        expectRateLimited: true,
+      },
+      {
+        name: "HTTP 403",
+        responseFactory: () => new Response("Forbidden", { status: 403 }),
+        expectRateLimited: false,
+      },
+      {
+        name: "HTTP 500",
+        responseFactory: () => new Response("Internal Server Error", { status: 500 }),
+        expectRateLimited: false,
+      },
+      {
+        name: "Invalid JSON",
+        responseFactory: () => new Response("{not-json", { status: 200 }),
+        expectRateLimited: false,
+      },
+    ];
+
+    try {
+      for (const sc of scenarios) {
+        const dataDir = makeTempDir();
+        const nowMs = Date.parse("2026-12-10T03:05:00.000Z");
+        let fetchCount = 0;
+
+        try {
+          const svc = new N2cAdsService({
+            dataDir,
+            clarityToken: "c-tok-no-retry",
+            clarityRetryDelayMs: 0,
+            now: () => nowMs,
+            fetchImpl: async () => {
+              fetchCount += 1;
+              return sc.responseFactory();
+            },
+          });
+
+          const res = await svc.collectClarity();
+          assert.equal(res.ok, false, sc.name);
+          assert.equal(fetchCount, 1, `${sc.name} must not retry`);
+          if (sc.expectRateLimited) {
+            assert.equal("rateLimited" in res && res.rateLimited, true);
+          }
+
+          // Restarting in the same slot must still skip non-retryable failures
+          const svcRestart = new N2cAdsService({
+            dataDir,
+            clarityToken: "c-tok-no-retry",
+            clarityRetryDelayMs: 0,
+            now: () => nowMs + 10_000,
+            fetchImpl: async () => {
+              fetchCount += 1;
+              return sc.responseFactory();
+            },
+          });
+          const res2 = await svcRestart.collectClarity();
+          assert.equal(res2.ok, false);
+          assert.equal("reason" in res2 && res2.reason, "slot_already_attempted");
+          assert.equal(fetchCount, 1);
+        } finally {
+          fs.rmSync(dataDir, { recursive: true, force: true });
+        }
+      }
+    } finally {
+      console.warn = origWarn;
+      console.error = origError;
+    }
+  });
+
+  it("clears stale rateLimited flag when starting a new slot so a mid-flight restart still permits retry", async () => {
+    const dataDir = makeTempDir();
+    let nowMs = Date.parse("2026-12-10T00:10:00.000Z"); // 09:10 KST
+    const origWarn = console.warn;
+    console.warn = () => {};
+
+    try {
+      const svc1 = new N2cAdsService({
+        dataDir,
+        clarityToken: "c-tok-429-next-slot",
+        clarityRetryDelayMs: 0,
+        now: () => nowMs,
+        fetchImpl: async () => new Response("Too Many Requests", { status: 429 }),
+      });
+      const res429 = await svc1.collectClarity();
+      assert.equal(res429.ok, false);
+      assert.equal("rateLimited" in res429 && res429.rateLimited, true);
+
+      // Advance to next 3h slot (12:10 KST) and inspect clarity-quota.json while attempt 1 is in flight
+      nowMs = getNextClaritySlotMs(nowMs) + 10_000;
+      let observedInFlightRateLimited: boolean | null = null;
+      const quotaPath = path.join(dataDir, "n2c-ads", "clarity-quota.json");
+
+      let calls = 0;
+      const svcCrashDuringAttempt1 = new N2cAdsService({
+        dataDir,
+        clarityToken: "c-tok-429-next-slot",
+        clarityRetryDelayMs: 0,
+        now: () => nowMs,
+        fetchImpl: async () => {
+          calls += 1;
+          const persisted = JSON.parse(fs.readFileSync(quotaPath, "utf8")) as ClarityQuotaState;
+          observedInFlightRateLimited = persisted.rateLimited;
+          if (calls === 1) {
+            throw new Error("simulated crash before response");
+          }
+          return jsonResponse(createClarityFixturePayload());
+        },
+      });
+      const resNext = await svcCrashDuringAttempt1.collectClarity();
+      assert.equal(resNext.ok, true);
+      assert.equal(observedInFlightRateLimited, false, "rateLimited must be cleared before new slot outbound request");
+      assert.equal(calls, 2);
+
+      // Explicitly verify a restarted service resumes attempt 2 if attempt 1 was persisted mid-flight in a new slot
+      const midFlightQuota = JSON.parse(fs.readFileSync(quotaPath, "utf8")) as ClarityQuotaState;
+      midFlightQuota.lastAttemptSlot = "2026-12-10T15";
+      midFlightQuota.lastAttemptSlotAttempts = 1;
+      midFlightQuota.lastAttemptRetryable = true;
+      midFlightQuota.rateLimited = false;
+      midFlightQuota.lastSuccessSlot = "2026-12-10T12";
+      fs.writeFileSync(quotaPath, JSON.stringify(midFlightQuota, null, 2), "utf8");
+
+      const nextSlotMs = getNextClaritySlotMs(nowMs) + 10_000;
+      let resumedCalls = 0;
+      const svcResumed = new N2cAdsService({
+        dataDir,
+        clarityToken: "c-tok-429-next-slot",
+        clarityRetryDelayMs: 0,
+        now: () => nextSlotMs,
+        fetchImpl: async () => {
+          resumedCalls += 1;
+          return jsonResponse(createClarityFixturePayload());
+        },
+      });
+      const resumedRes = await svcResumed.collectClarity();
+      assert.equal(resumedRes.ok, true);
+      assert.equal(resumedCalls, 1);
+    } finally {
+      console.warn = origWarn;
+      fs.rmSync(dataDir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("n2c-ads dashboard Clarity error & next-slot rendering", () => {
+  async function renderAppWithSummary(summary: N2cAdsSummaryResponse): Promise<{
+    alertsHtml: string;
+    clarityHtml: string;
+  }> {
+    const appJsPath = path.resolve(process.cwd(), "apps/n2c-ads/app.js");
+    const appJsCode = fs.readFileSync(appJsPath, "utf8");
+
+    const makeEl = () => ({
+      innerHTML: "",
+      textContent: "",
+      hidden: false,
+      disabled: false,
+      className: "",
+      clientWidth: 640,
+      classList: {
+        toggle: () => {},
+        add: () => {},
+      },
+      querySelector: (selector: string) => (selector === ".btn-label" ? { textContent: "" } : null),
+      querySelectorAll: () => [],
+      addEventListener: () => {},
+    });
+
+    const elements = new Map<string, ReturnType<typeof makeEl>>([
+      ["meta-collected-at", makeEl()],
+      ["clarity-collected-at", makeEl()],
+      ["account-chip", makeEl()],
+      ["refresh-btn", makeEl()],
+      ["refresh-status", makeEl()],
+      ["alerts-container", makeEl()],
+      ["kpi-section", makeEl()],
+      ["meta-tables-section", makeEl()],
+      ["charts-section", makeEl()],
+      ["clarity-section", makeEl()],
+    ]);
+
+    let domReadyCb: (() => void) | null = null;
+    const storage = new Map<string, string>();
+    const storageApi = {
+      getItem: (k: string) => storage.get(k) ?? null,
+      setItem: (k: string, v: string) => {
+        storage.set(k, String(v));
+      },
+    };
+
+    const windowStub: Record<string, unknown> = {
+      localStorage: storageApi,
+      sessionStorage: storageApi,
+      setInterval: () => 1,
+      clearInterval: () => {},
+      setTimeout: () => 1,
+      location: { reload: () => {} },
+    };
+
+    const sandbox: Record<string, unknown> = {
+      window: windowStub,
+      document: {
+        getElementById: (id: string) => elements.get(id) ?? null,
+        addEventListener: (event: string, cb: () => void) => {
+          if (event === "DOMContentLoaded") domReadyCb = cb;
+        },
+      },
+      fetch: async () => ({
+        status: 200,
+        ok: true,
+        json: async () => summary,
+      }),
+      ResizeObserver: undefined,
+      Date,
+      Math,
+      Number,
+      String,
+      Boolean,
+      Array,
+      Map,
+      Object,
+      JSON,
+      Error,
+      console,
+    };
+
+    vm.runInNewContext(appJsCode, sandbox, { filename: appJsPath });
+    assert.ok(domReadyCb, "app.js must register DOMContentLoaded listener");
+    (domReadyCb as () => void)();
+    await new Promise((r) => setTimeout(r, 10));
+
+    return {
+      alertsHtml: elements.get("alerts-container")?.innerHTML ?? "",
+      clarityHtml: elements.get("clarity-section")?.innerHTML ?? "",
+    };
+  }
+
+  function makeSummaryFixture(overrides?: {
+    lastAttemptAt?: string | null;
+    lastCollectedAt?: string | null;
+    lastError?: string | null;
+    nextSlotAt?: string;
+    rateLimited?: boolean;
+    snapshot?: N2cAdsSummaryResponse["clarity"]["snapshot"];
+  }): N2cAdsSummaryResponse {
+    return {
+      configured: { meta: true, clarity: true },
+      lastCollectedAt: overrides?.lastCollectedAt ?? null,
+      lastError: overrides?.lastError ?? null,
+      meta: {
+        configured: true,
+        adAccountId: "act_1",
+        lastAttemptAt: null,
+        lastCollectedAt: null,
+        lastError: null,
+        refreshInFlight: false,
+        cooldownRemainingSec: 0,
+        snapshot: null,
+        hourly: [],
+      },
+      clarity: {
+        configured: true,
+        lastAttemptAt: overrides?.lastAttemptAt ?? "2026-12-10T03:05:00.000Z", // 2026-12-10 12:05 KST
+        lastCollectedAt: overrides?.lastCollectedAt ?? null,
+        lastError: overrides?.lastError ?? null,
+        quota: {
+          limit: 8,
+          count: 2,
+          countKst: 2,
+          countUtc: 2,
+          remaining: 6,
+          kstDate: "2026-12-10",
+          utcDate: "2026-12-10",
+          currentSlot: "2026-12-10T12",
+          lastAttemptSlot: "2026-12-10T12",
+          lastSuccessSlot: null,
+          nextSlotAt: overrides?.nextSlotAt ?? "2026-12-10T06:00:00.000Z", // 2026-12-10 15:00 KST
+          rateLimited: overrides?.rateLimited ?? false,
+          rateLimitedAt: null,
+        },
+        snapshot: overrides?.snapshot ?? null,
+      },
+    };
+  }
+
+  it("renders escaped lastError, lastAttemptAt, and nextSlotAt inside Clarity section and alert banner when no snapshot exists", async () => {
+    const xssPayload = 'Timeout <img src=x onerror="alert(1)"> occurred';
+    const { alertsHtml, clarityHtml } = await renderAppWithSummary(
+      makeSummaryFixture({
+        lastError: xssPayload,
+        lastAttemptAt: "2026-12-10T03:05:00.000Z",
+        nextSlotAt: "2026-12-10T06:00:00.000Z",
+        snapshot: null,
+      }),
+    );
+
+    assert.ok(!clarityHtml.includes("<img src=x"), "Clarity section must escape HTML in lastError");
+    assert.ok(!alertsHtml.includes("<img src=x"), "Alerts must escape HTML in lastError");
+    assert.ok(clarityHtml.includes("&lt;img src=x"));
+    assert.ok(clarityHtml.includes("2026-12-10 12:05 KST"));
+    assert.ok(clarityHtml.includes("2026-12-10 15:00 KST"));
+    assert.ok(clarityHtml.includes("아직 수집된 MS Clarity 스냅샷이 없습니다."));
+    assert.ok(alertsHtml.includes("2026-12-10 15:00 KST"));
+  });
+
+  it("renders Clarity error banner with nextSlotAt even when a cached snapshot exists", async () => {
+    const cachedSnap = parseClarityResponse(
+      createClarityFixturePayload(),
+      "2026-12-10T00:00:00.000Z",
+    );
+    const { clarityHtml } = await renderAppWithSummary(
+      makeSummaryFixture({
+        lastError: "The operation was aborted due to timeout",
+        lastAttemptAt: "2026-12-10T03:05:00.000Z",
+        lastCollectedAt: "2026-12-10T00:00:00.000Z",
+        nextSlotAt: "2026-12-10T06:00:00.000Z",
+        snapshot: cachedSnap,
+      }),
+    );
+
+    assert.ok(clarityHtml.includes("clarity-status-banner"));
+    assert.ok(clarityHtml.includes("기존 캐시 스냅샷 표시 중"));
+    assert.ok(clarityHtml.includes("The operation was aborted due to timeout"));
+    assert.ok(clarityHtml.includes("2026-12-10 12:05 KST"));
+    assert.ok(clarityHtml.includes("2026-12-10 15:00 KST"));
+    assert.ok(clarityHtml.includes("test1_en"));
+  });
+
+  it("renders rate-limited warning banner and initial empty-state nextSlotAt", async () => {
+    const rateLimitedView = await renderAppWithSummary(
+      makeSummaryFixture({
+        rateLimited: true,
+        lastError: "Clarity API rate limited (HTTP 429)",
+        nextSlotAt: "2026-12-10T06:00:00.000Z",
+        snapshot: null,
+      }),
+    );
+    assert.ok(rateLimitedView.clarityHtml.includes("clarity-status-banner is-warn"));
+    assert.ok(rateLimitedView.clarityHtml.includes("2026-12-10 15:00 KST"));
+
+    const initialEmptyView = await renderAppWithSummary(
+      makeSummaryFixture({
+        lastError: null,
+        lastAttemptAt: null,
+        rateLimited: false,
+        nextSlotAt: "2026-12-10T06:00:00.000Z",
+        snapshot: null,
+      }),
+    );
+    assert.ok(!initialEmptyView.clarityHtml.includes("clarity-status-banner"));
+    assert.ok(initialEmptyView.clarityHtml.includes("다음 수집 예정"));
+    assert.ok(initialEmptyView.clarityHtml.includes("2026-12-10 15:00 KST"));
   });
 });
