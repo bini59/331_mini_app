@@ -1331,10 +1331,9 @@ describe("n2c-ads manifest, static UI, hub, GA4 opt-out & 321 SSO integration", 
       const hubUnauth = await fetch(`${srv.baseUrl}/apps`);
       assert.equal(hubUnauth.status, 200);
       const hubUnauthHtml = await hubUnauth.text();
-      assert.ok(hubUnauthHtml.includes('href="/apps/n2c-ads/"'));
-      assert.ok(hubUnauthHtml.includes("n2c 광고·유입 대시보드"));
-      assert.ok(hubUnauthHtml.includes("🔒 Private"));
-      assert.ok(hubUnauthHtml.includes("로그인 필요"));
+      // private 앱은 접근 가능한 사용자에게만 노출 (MINIAPP-49)
+      assert.ok(!hubUnauthHtml.includes('href="/apps/n2c-ads/"'));
+      assert.ok(!hubUnauthHtml.includes("n2c 광고·유입 대시보드"));
 
       const hubAuth = await fetch(`${srv.baseUrl}/apps`, {
         headers: { Cookie: OWNER_COOKIE },

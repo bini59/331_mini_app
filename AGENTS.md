@@ -18,7 +18,7 @@
      "visibility": "public"
    }
    ```
-   - `visibility`는 `"public"` 또는 `"private"`입니다.
+   - `visibility`는 `"public"` 또는 `"private"`입니다. 이 값은 기본값이며, 관리자 페이지(`/admin`)에서 저장한 `app_access` 값(DB)이 있으면 그 값이 우선합니다.
 3. **Base 경로 (`/apps/<name>/`)**:
    - 모든 미니앱은 `/apps/<name>/` 아래에서 서빙됩니다.
    - 정적 에셋, 라우팅, 링크는 절대 루트(`/`)를 가정하지 말고 상대 경로(`./...`) 또는 `/apps/<name>/` 기준 경로를 사용하세요.
@@ -40,6 +40,7 @@
 ### 인증 위임 (321 SSO — `auth.bini59.dev`)
 - 미니앱 내부에 자체 로그인, 회원가입, 세션/비밀번호 관리를 구현하지 않습니다.
 - 인증이 필요한 앱(`visibility: "private"`)과 보호된 API는 321 SSO(`auth.bini59.dev`, 쿠키 도메인 `.bini59.dev`)에 인증을 위임합니다.
+- private 앱 접근: 321 admin role, `AUTH_OWNER_USER_IDS`(호환), 또는 관리자가 `/admin`에서 등록한 허용 이메일(`emailVerified === true`)만 허용합니다. 서버 코드에서 `manifest.visibility`를 직접 참조하지 말고 유효 visibility(`server/access.ts`의 `AppAccessResolver`)를 쓰세요.
 
 ### 관리자 페이지 (`/admin`)
 - `GET /admin`(SPA, 하위 경로 fallback)과 `/api/admin/*`(JSON API)는 플랫폼 관리자 전용입니다. 미니앱이 아니므로 `apps/` 아래에 두지 않습니다.

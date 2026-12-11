@@ -34,8 +34,11 @@ export interface AuthIdentity {
   membershipStatus: string | null;
 }
 
-/** 인가 정책. `owner`: 기존 private 앱(AUTH_OWNER_USER_IDS), `admin`: /admin (membership.role === "admin"). */
-export type AuthPolicy = "owner" | "admin";
+/**
+ * 인가 정책. `owner`: AUTH_OWNER_USER_IDS, `admin`: /admin (membership.role === "admin"),
+ * 함수: 호출자가 신원으로 직접 판정 (예: private 앱 허용 이메일).
+ */
+export type AuthPolicy = "owner" | "admin" | ((identity: AuthIdentity) => boolean);
 
 export type AuthVerifyResult =
   | {
@@ -282,7 +285,7 @@ function renderAuthStatusPage(options: {
 }
 
 export function renderForbiddenHtml(
-  message = "이 미니앱은 승인된 소유자 계정만 접근할 수 있습니다.",
+  message = "이 미니앱은 관리자가 허용한 계정만 접근할 수 있습니다.",
 ): string {
   return renderAuthStatusPage({
     title: "접근 권한 없음",
@@ -353,7 +356,7 @@ async function readResponseTextWithLimit(
   return Buffer.byteLength(text, "utf8") > maxBytes ? null : text;
 }
 
-type IdentityResult =
+export type IdentityResult =
   | { ok: true; identity: AuthIdentity }
   | Extract<AuthVerifyResult, { ok: false }>;
 
@@ -368,6 +371,11 @@ export function isActiveOwner(config: AuthConfig, identity: AuthIdentity): boole
 
 export function isActiveAdmin(identity: AuthIdentity): boolean {
   return identity.membershipStatus === "active" && identity.role === "admin";
+}
+
+function evaluatePolicy(config: AuthConfig, policy: AuthPolicy, identity: AuthIdentity): boolean {
+  if (typeof policy === "function") return policy(identity);
+  return policy === "admin" ? isActiveAdmin(identity) : isActiveOwner(config, identity);
 }
 
 function parseIdentity(raw: unknown): AuthIdentity | null {
@@ -434,15 +442,15 @@ export class AuthVerifier {
     policy: AuthPolicy = "owner",
   ): Promise<AuthVerifyResult> {
     const config = this.config;
-    const resolved = await this.resolveIdentity(cookieHeader);
+    const resolved = await this.resolveIdentity(cookieHeader, (identity) =>
+      config !== null && evaluatePolicy(config, policy, identity),
+    );
     if (!resolved.ok) {
       return resolved;
     }
 
     const { identity } = resolved;
-    const allowed =
-      config !== null &&
-      (policy === "admin" ? isActiveAdmin(identity) : isActiveOwner(config, identity));
+    const allowed = config !== null && evaluatePolicy(config, policy, identity);
     if (!allowed) {
       return { ok: false, status: 403, error: "access_denied" };
     }
@@ -457,8 +465,20 @@ export class AuthVerifier {
     };
   }
 
+  /**
+   * 정책 판정 없이 요청의 321 신원만 확인한다 (허브처럼 앱마다 판정이 다른 경우).
+   * `cacheIf` 가 true 인 신원은 owner/admin 과 마찬가지로 캐시한다.
+   */
+  resolveRequestIdentity(
+    req: IncomingMessage,
+    cacheIf?: (identity: AuthIdentity) => boolean,
+  ): Promise<IdentityResult> {
+    return this.resolveIdentity(req.headers.cookie, cacheIf);
+  }
+
   private async resolveIdentity(
     cookieHeader: string | string[] | undefined,
+    cacheIf?: (identity: AuthIdentity) => boolean,
   ): Promise<IdentityResult> {
     if (!this.config) {
       return { ok: false, status: 503, error: "auth_not_configured" };
@@ -478,9 +498,14 @@ export class AuthVerifier {
 
       const result = await this.verifySingleSid(this.config, sid);
       if (result.ok) {
-        // 어떤 정책(owner/admin)도 통과하지 못하는 신원은 캐시하지 않는다:
+        // 어떤 정책(owner/admin/호출자 정책)도 통과하지 못하는 신원은 캐시하지 않는다:
         // 권한이 부여·활성화되면 다음 요청에 바로 반영되도록 (기존 owner 캐시 동작과 동일).
-        if (isActiveOwner(this.config, result.identity) || isActiveAdmin(result.identity)) {
+        // 캐시된 신원도 매 요청 정책을 다시 평가하므로 허용 이메일 제거는 즉시 반영된다.
+        if (
+          isActiveOwner(this.config, result.identity) ||
+          isActiveAdmin(result.identity) ||
+          cacheIf?.(result.identity) === true
+        ) {
           this.setCached(sidHash, result.identity);
         }
         return result;

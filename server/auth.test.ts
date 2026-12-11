@@ -561,7 +561,7 @@ describe("private app & API 321 SSO protection", () => {
     assert.equal(verifyCount, 4);
   });
 
-  it("8) renders lock badge on /apps hub when unauthenticated, unlocks for owner, and skips auth when no private apps exist", async () => {
+  it("8) hides private apps on /apps hub when unauthenticated, shows them to the owner, and skips auth when no private apps exist", async () => {
     const withPriv = createTestAppsDir({ includePrivate: true });
     const pubOnly = createTestAppsDir({ includePrivate: false });
     cleanups.push(withPriv.cleanup, pubOnly.cleanup);
@@ -595,16 +595,13 @@ describe("private app & API 321 SSO protection", () => {
     });
 
     try {
-      // Unauthenticated on hub with private app -> 200 + locked badge + private, no-store
+      // Unauthenticated on hub with private app -> 200, private app hidden, private, no-store
       const hubLocked = await fetch(`${srvWithPriv.baseUrl}/apps`);
       assert.equal(hubLocked.status, 200);
       assert.equal(hubLocked.headers.get("cache-control"), "private, no-store");
       const lockedHtml = await hubLocked.text();
-      assert.ok(lockedHtml.includes('class="card card-locked"'));
-      assert.ok(lockedHtml.includes('data-locked="true"'));
-      assert.ok(lockedHtml.includes("🔒 Private"));
-      assert.ok(lockedHtml.includes("로그인 필요"));
-      assert.ok(lockedHtml.includes('href="/apps/secret-app/"'));
+      assert.ok(!lockedHtml.includes('href="/apps/secret-app/"'));
+      assert.ok(!lockedHtml.includes("Private"));
       assert.equal(privVerifyCalls, 0);
 
       // Authenticated owner on hub -> unlocked private card

@@ -255,13 +255,13 @@ describe("/admin and /api/admin/* authorization", () => {
     const anonPost = await fetch(`${srv.baseUrl}/api/admin/apps`, { method: "POST" });
     assert.equal(anonPost.status, 401);
 
-    // 기존 private 앱 동작(AUTH_OWNER_USER_IDS)은 그대로
+    // private 앱: AUTH_OWNER_USER_IDS 는 호환 유지, 321 admin 은 우회 허용 (MINIAPP-49)
     const ownerApp = await fetch(`${srv.baseUrl}/apps/secret-app/`, { headers: { Cookie: "sid=owner_sid" } });
     assert.equal(ownerApp.status, 200);
     const adminOnPrivateApp = await fetch(`${srv.baseUrl}/apps/secret-app/`, {
       headers: { Cookie: "sid=admin_sid" },
     });
-    assert.equal(adminOnPrivateApp.status, 403);
+    assert.equal(adminOnPrivateApp.status, 200);
   });
 
   it("returns 503 fail-closed when /verify is unavailable", async () => {
@@ -323,6 +323,9 @@ describe("/admin and /api/admin/* authorization", () => {
           description: "Public App desc",
           icon: "🌐",
           visibility: "public",
+          manifestVisibility: "public",
+          allowedEmails: [],
+          accessOverride: null,
           manifestPath: "apps/public-app/manifest.json",
         },
         {
@@ -331,6 +334,9 @@ describe("/admin and /api/admin/* authorization", () => {
           description: "Secret App desc",
           icon: "🔒",
           visibility: "private",
+          manifestVisibility: "private",
+          allowedEmails: [],
+          accessOverride: null,
           manifestPath: "apps/secret-app/manifest.json",
         },
       ],
