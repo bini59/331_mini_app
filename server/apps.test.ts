@@ -2,8 +2,14 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { after, before, describe, it } from "node:test";
-import { loadApps, renderHubHtml, resolveAppFile } from "./apps.js";
+import { after, before, describe, it, mock } from "node:test";
+import {
+  isReservedAppName,
+  loadApps,
+  RESERVED_APP_NAMES,
+  renderHubHtml,
+  resolveAppFile,
+} from "./apps.js";
 
 describe("loadApps", () => {
   let tmpDir = "";
@@ -105,6 +111,47 @@ describe("loadApps", () => {
         },
       ],
     );
+  });
+
+  it("rejects reserved app names (admin, api) with a warning and keeps other apps", () => {
+    assert.deepEqual([...RESERVED_APP_NAMES].sort(), ["admin", "api"]);
+    assert.equal(isReservedAppName("admin"), true);
+    assert.equal(isReservedAppName("api"), true);
+    assert.equal(isReservedAppName("admin-tools"), false);
+
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "miniapp-reserved-test-"));
+    try {
+      for (const name of ["admin", "api", "admin-tools"]) {
+        fs.mkdirSync(path.join(dir, name));
+        fs.writeFileSync(
+          path.join(dir, name, "manifest.json"),
+          JSON.stringify({
+            name,
+            title: name,
+            description: "",
+            icon: "🧩",
+            visibility: "public",
+          }),
+        );
+      }
+
+      const warn = mock.method(console, "warn", () => {});
+      let names: string[];
+      let warnings: string[];
+      try {
+        names = loadApps(dir).map((a) => a.manifest.name);
+        warnings = warn.mock.calls.map((call) => String(call.arguments[0]));
+      } finally {
+        warn.mock.restore();
+      }
+
+      assert.deepEqual(names, ["admin-tools"]);
+      assert.equal(warnings.filter((w) => w.includes("reserved name")).length, 2);
+      assert.ok(warnings.some((w) => w.includes('"admin"')));
+      assert.ok(warnings.some((w) => w.includes('"api"')));
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
   });
 
   it("returns empty array when appsDir does not exist", () => {

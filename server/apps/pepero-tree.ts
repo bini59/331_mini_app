@@ -64,9 +64,11 @@ export interface PeperoTreeOptions {
   appDir: string;
   getSite?: () => string;
   ga4MeasurementId?: string;
-  analyticsEnabled?: boolean;
+  /** 함수면 요청마다 평가한다 (관리자 visibility override 즉시 반영). */
+  analyticsEnabled?: boolean | (() => boolean);
   adsensePublisherId?: string;
-  adsenseEnabled?: boolean;
+  /** 함수면 요청마다 평가한다 (관리자 visibility override 즉시 반영). */
+  adsenseEnabled?: boolean | (() => boolean);
 }
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
@@ -738,14 +740,18 @@ export function handlePeperoTreeRequest(
         if (res.writableEnded) return;
         const rendered = renderSharePageHtml(doc, getNormalizedSite(options), tid, score);
         const withAnalytics =
-          options.analyticsEnabled === false
+          (typeof options.analyticsEnabled === "function"
+            ? options.analyticsEnabled()
+            : options.analyticsEnabled) === false
             ? rendered
             : injectAnalytics(rendered, {
                 measurementId: options.ga4MeasurementId,
                 appName: "pepero-tree",
               });
         const html =
-          options.adsenseEnabled === false
+          (typeof options.adsenseEnabled === "function"
+            ? options.adsenseEnabled()
+            : options.adsenseEnabled) === false
             ? withAnalytics
             : injectAdsenseMeta(withAnalytics, options.adsensePublisherId);
         res.writeHead(200, {

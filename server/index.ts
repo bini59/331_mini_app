@@ -2,6 +2,8 @@ import fs from "node:fs";
 import http, { type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
+import { AppAccessResolver, AppAccessStore, canAccessPrivateApp } from "./access.js";
+import { ADMIN_CACHE_HEADERS, handleAdminRequest, type AdminOptions } from "./admin.js";
 import { injectAnalytics, isHtmlContentType, shouldInjectAnalytics } from "./analytics.js";
 import {
   buildAdsTxt,
@@ -50,6 +52,8 @@ export interface ServerConfig {
   port: number;
   dataDir: string;
   appsDir?: string;
+  /** web/admin 빌드 결과 디렉터리 (기본 `<cwd>/static/admin`). */
+  adminUiDir?: string;
   ytGrowthIngestToken?: string;
   peperoTreeSite?: string;
   peperoTreeNow?: () => number;
@@ -208,7 +212,7 @@ export function parseByteRange(
 
 function checkRawAppsPath(rawUrl: string): "ok" | "bad_request" | "forbidden" {
   const pathOnly = rawUrl.split(/[?#]/, 1)[0] ?? "";
-  if (!pathOnly.startsWith("/apps/")) return "ok";
+  if (!pathOnly.startsWith("/apps/") && !pathOnly.startsWith("/admin/")) return "ok";
 
   if (
     pathOnly.includes("\0") ||
@@ -475,12 +479,13 @@ function handleKvRequest(
 }
 
 type PrivateAppTarget =
-  | { kind: "api"; app: RegisteredApp }
-  | { kind: "page"; app: RegisteredApp; missingTrailingSlash: boolean };
+  | { kind: "api"; app: RegisteredApp; allowedEmails: string[] }
+  | { kind: "page"; app: RegisteredApp; allowedEmails: string[]; missingTrailingSlash: boolean };
 
 function resolvePrivateAppTarget(
   pathname: string,
   registry: AppRegistry,
+  access: AppAccessResolver,
 ): PrivateAppTarget | null {
   if (pathname.startsWith("/api/apps/")) {
     const rest = pathname.slice("/api/apps/".length);
@@ -499,8 +504,10 @@ function resolvePrivateAppTarget(
       return null;
     }
     const app = registry.byName.get(appName);
-    if (app?.manifest.visibility === "private") {
-      return { kind: "api", app };
+    if (!app) return null;
+    const effective = access.getEffective(app);
+    if (effective.visibility === "private") {
+      return { kind: "api", app, allowedEmails: effective.allowedEmails };
     }
     return null;
   }
@@ -522,10 +529,13 @@ function resolvePrivateAppTarget(
       return null;
     }
     const app = registry.byName.get(appName);
-    if (app?.manifest.visibility === "private") {
+    if (!app) return null;
+    const effective = access.getEffective(app);
+    if (effective.visibility === "private") {
       return {
         kind: "page",
         app,
+        allowedEmails: effective.allowedEmails,
         missingTrailingSlash: slashIndex === -1,
       };
     }
@@ -550,6 +560,7 @@ function dispatchAppRequest(
   privateCacheControl: boolean,
   n2cAdsService: N2cAdsService | undefined,
   adsensePublisherId: string | undefined,
+  access: AppAccessResolver,
 ): void {
   const privateHeaders = privateCacheControl
     ? { "Cache-Control": "private, no-store" }
@@ -624,8 +635,9 @@ function dispatchAppRequest(
       .readFile(resolved.filePath)
       .then((content) => {
         let payload: Buffer = content;
-        const injectGa = Boolean(ga4MeasurementId?.trim()) && shouldInjectAnalytics(app.manifest);
-        const injectAdsense = Boolean(adsensePublisherId) && shouldInjectAdsense(app.manifest);
+        const effectiveManifest = access.effectiveManifest(app);
+        const injectGa = Boolean(ga4MeasurementId?.trim()) && shouldInjectAnalytics(effectiveManifest);
+        const injectAdsense = Boolean(adsensePublisherId) && shouldInjectAdsense(effectiveManifest);
         if ((injectGa || injectAdsense) && isHtmlContentType(resolved.contentType)) {
           let html = content.toString("utf8");
           if (injectGa) {
@@ -705,20 +717,24 @@ export function handleRequest(
   n2cAdsService?: N2cAdsService,
   authVerifier: AuthVerifier = DEFAULT_FAIL_CLOSED_VERIFIER,
   siteOptions: SiteOptions = {},
+  adminOptions?: AdminOptions,
+  accessStore?: AppAccessStore,
 ): void {
   const adsensePublisherId = siteOptions.adsensePublisherId;
+  const access = new AppAccessResolver(accessStore ?? adminOptions?.accessStore);
   const method = req.method ?? "GET";
   const isReadMethod = method === "GET" || method === "HEAD";
   const headOnly = method === "HEAD";
   const rawUrl = req.url ?? "/";
 
   const rawPathStatus = checkRawAppsPath(rawUrl);
+  const rawPathHeaders = rawUrl.startsWith("/admin/") ? ADMIN_CACHE_HEADERS : undefined;
   if (rawPathStatus === "forbidden") {
-    sendJson(res, 403, { error: "Forbidden" }, headOnly);
+    sendJson(res, 403, { error: "Forbidden" }, headOnly, rawPathHeaders);
     return;
   }
   if (rawPathStatus === "bad_request") {
-    sendJson(res, 400, { error: "Bad Request" }, headOnly);
+    sendJson(res, 400, { error: "Bad Request" }, headOnly, rawPathHeaders);
     return;
   }
 
@@ -775,9 +791,14 @@ export function handleRequest(
   }
 
   if (pathname === "/apps" && isReadMethod) {
-    const hasPrivateApps = registry.apps.some((app) => app.manifest.visibility === "private");
+    const effective = access.getEffectiveAll(registry.apps);
+    const entries = registry.apps.map((app) => {
+      const { visibility, allowedEmails } = effective.get(app.manifest.name)!;
+      return { manifest: { ...app.manifest, visibility }, allowedEmails };
+    });
+    const hasPrivateApps = entries.some((entry) => entry.manifest.visibility === "private");
     if (!hasPrivateApps) {
-      const rawHtml = renderHubHtml(registry.apps.map((app) => app.manifest));
+      const rawHtml = renderHubHtml(entries.map((entry) => entry.manifest));
       let html = injectAnalytics(rawHtml, {
         measurementId: ga4MeasurementId,
         appName: "hub",
@@ -787,15 +808,25 @@ export function handleRequest(
       return;
     }
 
+    // private 앱은 접근 가능한 사용자에게만 노출한다.
+    const authConfig = authVerifier.getConfig();
+    const privateEntries = entries.filter((entry) => entry.manifest.visibility === "private");
     void authVerifier
-      .verifyRequest(req)
-      .then((authResult) => authResult.ok)
-      .catch(() => false)
-      .then((authenticated) => {
+      .resolveRequestIdentity(req, (identity) =>
+        privateEntries.some((entry) => canAccessPrivateApp(authConfig, identity, entry.allowedEmails)),
+      )
+      .then((result) => (result.ok ? result.identity : null))
+      .catch(() => null)
+      .then((identity) => {
         if (res.writableEnded) return;
+        const visible = entries.filter(
+          (entry) =>
+            entry.manifest.visibility !== "private" ||
+            (identity !== null && canAccessPrivateApp(authConfig, identity, entry.allowedEmails)),
+        );
         const rawHtml = renderHubHtml(
-          registry.apps.map((app) => app.manifest),
-          { authenticated },
+          visible.map((entry) => entry.manifest),
+          { authenticated: true },
         );
         let html = injectAnalytics(rawHtml, {
           measurementId: ga4MeasurementId,
@@ -807,21 +838,35 @@ export function handleRequest(
     return;
   }
 
+  if (
+    handleAdminRequest(req, res, url, method, headOnly, {
+      uiDir: adminOptions?.uiDir ?? path.join(process.cwd(), "static", "admin"),
+      apps: adminOptions?.apps ?? registry.apps,
+      authVerifier: adminOptions?.authVerifier ?? authVerifier,
+      accessStore: adminOptions?.accessStore ?? accessStore,
+    })
+  ) {
+    return;
+  }
+
   if (pathname === "/api/apps" && isReadMethod) {
     sendJson(
       res,
       200,
-      { apps: registry.apps.map((app) => app.manifest) },
+      { apps: registry.apps.map((app) => access.effectiveManifest(app)) },
       headOnly,
     );
     return;
   }
 
-  const privateTarget = resolvePrivateAppTarget(pathname, registry);
+  const privateTarget = resolvePrivateAppTarget(pathname, registry, access);
   if (privateTarget) {
     const noStore = { "Cache-Control": "no-store" };
+    const authConfig = authVerifier.getConfig();
     void authVerifier
-      .verifyRequest(req)
+      .verifyCookieHeader(req.headers.cookie, (identity) =>
+        canAccessPrivateApp(authConfig, identity, privateTarget.allowedEmails),
+      )
       .catch(() => ({ ok: false as const, status: 503 as const, error: "auth_unavailable" as const }))
       .then((authResult) => {
         if (res.writableEnded) return;
@@ -870,6 +915,7 @@ export function handleRequest(
           true,
           n2cAdsService,
           adsensePublisherId,
+          access,
         );
       });
     return;
@@ -891,6 +937,7 @@ export function handleRequest(
     false,
     n2cAdsService,
     adsensePublisherId,
+    access,
   );
 }
 
@@ -898,6 +945,8 @@ export function createServer(config: ServerConfig = loadConfig()): Server {
   const appsDir = path.resolve(config.appsDir ?? path.join(process.cwd(), "apps"));
   const registry = createAppRegistry(appsDir);
   const kvStore = new KvStore(config.dataDir);
+  const accessStore = new AppAccessStore(config.dataDir);
+  const access = new AppAccessResolver(accessStore);
   const peperoTreeStore = new PeperoTreeStore(config.dataDir, config.peperoTreeNow);
   const ytGrowthOptions: YtGrowthOptions = {
     dataDir: config.dataDir,
@@ -923,15 +972,26 @@ export function createServer(config: ServerConfig = loadConfig()): Server {
         ? () => config.peperoTreeSite!
         : () => process.env.PEPERO_TREE_SITE || DEFAULT_PEPERO_TREE_SITE,
     ga4MeasurementId,
-    analyticsEnabled: peperoTreeApp ? shouldInjectAnalytics(peperoTreeApp.manifest) : true,
+    analyticsEnabled: peperoTreeApp
+      ? () => shouldInjectAnalytics(access.effectiveManifest(peperoTreeApp))
+      : true,
     adsensePublisherId: siteOptions.adsensePublisherId,
-    adsenseEnabled: peperoTreeApp ? shouldInjectAdsense(peperoTreeApp.manifest) : true,
+    adsenseEnabled: peperoTreeApp
+      ? () => shouldInjectAdsense(access.effectiveManifest(peperoTreeApp))
+      : true,
   };
   const authVerifier = new AuthVerifier({
     config: config.auth ?? null,
     fetchImpl: config.authFetch,
     now: config.authNow,
   });
+
+  const adminOptions: AdminOptions = {
+    uiDir: path.resolve(config.adminUiDir ?? path.join(process.cwd(), "static", "admin")),
+    apps: registry.apps,
+    authVerifier,
+    accessStore,
+  };
 
   const n2cAdsService = new N2cAdsService({
     dataDir: config.dataDir,
@@ -959,12 +1019,15 @@ export function createServer(config: ServerConfig = loadConfig()): Server {
       n2cAdsService,
       authVerifier,
       siteOptions,
+      adminOptions,
+      accessStore,
     );
   });
 
   server.on("close", () => {
     n2cAdsService.stopScheduler();
     kvStore.close();
+    accessStore.close();
     peperoTreeStore.close();
   });
 

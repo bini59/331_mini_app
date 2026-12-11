@@ -14,6 +14,7 @@ import {
   shouldInjectAdsense,
 } from "./adsense.js";
 import { loadAuthConfig } from "./auth.js";
+import { AppAccessStore } from "./access.js";
 import { createServer, loadConfig, type ServerConfig } from "./index.js";
 
 const PUB_ID = "pub-9834637008761353";
@@ -327,6 +328,62 @@ describe("adsense HTTP: /ads.txt, root redirect, meta", () => {
     } finally {
       await srv.close();
       fs.rmSync(customData, { recursive: true, force: true });
+    }
+  });
+
+  it("follows the admin visibility override (app_access) instead of the manifest", async () => {
+    const appsDir = fs.mkdtempSync(path.join(os.tmpdir(), "miniapp-ads-override-apps-"));
+    const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), "miniapp-ads-override-data-"));
+    for (const [name, visibility] of [
+      ["to-private", "public"],
+      ["to-public", "private"],
+    ] as const) {
+      const dir = path.join(appsDir, name);
+      fs.mkdirSync(dir);
+      fs.writeFileSync(
+        path.join(dir, "manifest.json"),
+        JSON.stringify({ name, title: name, description: "t", icon: "🧪", visibility }),
+      );
+      fs.writeFileSync(
+        path.join(dir, "index.html"),
+        `<!doctype html><html><head><title>${name}</title></head><body>ok</body></html>`,
+      );
+    }
+    const store = new AppAccessStore(dataDir);
+    store.set("to-private", "private", [], "admin");
+    store.set("to-public", "public", [], "admin");
+    store.close();
+
+    const srv = await startServer({
+      dataDir,
+      appsDir,
+      adsensePublisherId: PUB_ID,
+      auth: loadAuthConfig({
+        AUTH_ORIGIN: "https://auth.bini59.dev",
+        AUTH_APP_ORIGIN: "https://app.bini59.dev",
+        AUTH_CLIENT_ID: "miniapp",
+        AUTH_APP_SECRET: "test-secret",
+        AUTH_OWNER_USER_IDS: "owner-1",
+      }),
+      authFetch: async () =>
+        new Response(
+          JSON.stringify({ userId: "owner-1", name: "Owner", membership: { status: "active" } }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        ),
+    });
+    try {
+      const toPrivate = await request(srv.port, "/apps/to-private/", {
+        headers: { Cookie: "sid=valid-owner-sid" },
+      });
+      assert.equal(toPrivate.statusCode, 200);
+      assert.ok(!toPrivate.body.includes(META), "overridden-to-private app must not carry the meta");
+      const toPublic = await request(srv.port, "/apps/to-public/");
+      assert.equal(toPublic.statusCode, 200);
+      assert.ok(toPublic.body.includes(META), "overridden-to-public app should carry the meta");
+    } finally {
+      await srv.close();
+      fs.rmSync(appsDir, { recursive: true, force: true });
+      fs.rmSync(dataDir, { recursive: true, force: true });
     }
   });
 });
