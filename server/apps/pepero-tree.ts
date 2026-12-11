@@ -3,6 +3,7 @@ import fs from "node:fs";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import path from "node:path";
 import { DatabaseSync, type StatementSync } from "node:sqlite";
+import { injectAdsenseMeta } from "../adsense.js";
 import { injectAnalytics } from "../analytics.js";
 
 export const DEFAULT_PEPERO_TREE_SITE = "https://app.bini59.dev/apps/pepero-tree";
@@ -63,7 +64,11 @@ export interface PeperoTreeOptions {
   appDir: string;
   getSite?: () => string;
   ga4MeasurementId?: string;
-  analyticsEnabled?: boolean;
+  /** 함수면 요청마다 평가한다 (관리자 visibility override 즉시 반영). */
+  analyticsEnabled?: boolean | (() => boolean);
+  adsensePublisherId?: string;
+  /** 함수면 요청마다 평가한다 (관리자 visibility override 즉시 반영). */
+  adsenseEnabled?: boolean | (() => boolean);
 }
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
@@ -734,13 +739,21 @@ export function handlePeperoTreeRequest(
       .then((doc) => {
         if (res.writableEnded) return;
         const rendered = renderSharePageHtml(doc, getNormalizedSite(options), tid, score);
-        const html =
-          options.analyticsEnabled === false
+        const withAnalytics =
+          (typeof options.analyticsEnabled === "function"
+            ? options.analyticsEnabled()
+            : options.analyticsEnabled) === false
             ? rendered
             : injectAnalytics(rendered, {
                 measurementId: options.ga4MeasurementId,
                 appName: "pepero-tree",
               });
+        const html =
+          (typeof options.adsenseEnabled === "function"
+            ? options.adsenseEnabled()
+            : options.adsenseEnabled) === false
+            ? withAnalytics
+            : injectAdsenseMeta(withAnalytics, options.adsensePublisherId);
         res.writeHead(200, {
           "Content-Type": "text/html; charset=utf-8",
           "Content-Length": Buffer.byteLength(html, "utf8"),
