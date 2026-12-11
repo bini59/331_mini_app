@@ -47,6 +47,7 @@
 - 인가: 321 `/verify` 응답의 `membership.status === "active"` && `membership.role === "admin"`만 허용합니다. 미로그인은 로그인 리다이렉트(페이지)/401(API), 권한 없음은 403, 인증 장애는 503입니다. private 앱의 `AUTH_OWNER_USER_IDS`와는 별개입니다.
 - 응답은 `Cache-Control: private, no-store`이며 GA4를 주입하지 않습니다.
 - 프론트 소스는 `web/admin`(React + Vite + Tailwind v4 + `@bini59/design`), 빌드 결과는 `static/admin/`에 커밋합니다 (`cd web/admin && pnpm install && pnpm build`). UI를 바꾸면 빌드 결과도 함께 커밋하세요.
+- `/apps` 허브는 SSR(`server/apps.ts` `renderHubHtml`)이며 스타일은 `web/admin`의 `pnpm build:hub`(`pnpm build`에 포함)가 `server/apps.ts`를 스캔해 `static/hub/hub.css`로 만듭니다. 허브 마크업 클래스를 바꾸면 다시 빌드해 `static/hub/`도 커밋하세요.
 
 ### Analytics (GA4 공통 주입)
 - 서버(`GA4_MEASUREMENT_ID` 설정 시)가 모든 HTML 응답(`<head>` 바로 뒤)에 GA4 로더(`app_name` 맞춤 측정기준 포함)와 `window.miniapp.track(name, params)`를 자동 주입합니다. 미니앱 HTML에 `gtag` 스니펫을 직접 넣지 마세요.

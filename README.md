@@ -38,3 +38,10 @@ app.bini59.dev 미니앱 플랫폼 (/apps 목록, /apps/<name>, /api/apps/<name>
 - 프론트: `web/admin` (React + Vite + Tailwind v4 + `@bini59/design`)
   - 빌드: `cd web/admin && pnpm install && pnpm build` -> `static/admin/`에 생성, **결과물을 커밋한다** (`apps/` 아래에 두지 않는다)
   - 개발: 서버(`npm run dev`, :3000)를 띄우고 `cd web/admin && pnpm dev` (`/api/admin`은 :3000으로 프록시, `ADMIN_API_PROXY`로 변경)
+
+## `/apps` 허브
+
+- SSR HTML(`server/apps.ts` `renderHubHtml`)을 유지한다 (크롤링/AdSense 심사 대비). 런처형: 브랜드 헤더 + 로그인/프로필, 아이콘 타일 그리드, private 앱만 자물쇠, 최근 연 앱 행(`localStorage` `app:hub:recent`, 클라이언트에서 현재 보이는 타일만 복제)
+- 스타일: `@bini59/design` 토큰 + Tailwind 유틸리티. `cd web/admin && pnpm build:hub`(또는 `pnpm build`)가 `server/apps.ts`의 클래스를 스캔해 `static/hub/hub.css`, `THEME_SCRIPT`를 `static/hub/theme-script.js`로 만든다. **허브 마크업의 클래스를 바꾸면 다시 빌드해 결과를 커밋한다**
+- 서버는 시작 시 `static/hub`(`hubAssetsDir`)를 읽어 `GET /static/hub/hub.css?v=<hash>`(immutable)로 서빙하고 THEME_SCRIPT를 `<head>`에 인라인한다
+- 헤더: `sid` 쿠키가 없고 private 앱도 없으면 321 호출 없이 로그인 링크로 렌더(캐시 헤더 없음). 쿠키가 있거나 private 앱이 있으면 321 `/verify`로 신원을 확인해 아바타(`/verify`의 `name`/`avatarUrl`, 없으면 이니셜)와 admin role이면 `/admin` 링크를 보여 주고 `Cache-Control: private, no-store`

@@ -4,8 +4,11 @@ import os from "node:os";
 import path from "node:path";
 import { after, before, describe, it, mock } from "node:test";
 import {
+  HUB_CSS_PATH,
+  HUB_RECENT_STORAGE_KEY,
   isReservedAppName,
   loadApps,
+  loadHubAssets,
   RESERVED_APP_NAMES,
   renderHubHtml,
   resolveAppFile,
@@ -249,5 +252,102 @@ describe("renderHubHtml", () => {
   it("renders empty state when no apps are registered", () => {
     const html = renderHubHtml([]);
     assert.ok(html.includes("등록된 미니앱이 없습니다."));
+    assert.ok(!html.includes("<ul data-hub-grid"));
+  });
+
+  const publicApp = {
+    name: "pub",
+    title: "Pub",
+    description: "public app",
+    icon: "🌐",
+    visibility: "public" as const,
+  };
+  const privateApp = { ...publicApp, name: "priv", title: "Priv", visibility: "private" as const };
+
+  it("renders a launcher grid without the old template chrome (eyebrow, count, Public badge, path)", () => {
+    const html = renderHubHtml([publicApp, privateApp], { authenticated: true });
+    assert.ok(html.includes("data-hub-grid"));
+    assert.ok(html.includes('<img src="https://static.bini59.dev/logo/logo-32.png"'));
+    assert.ok(html.includes(">app.bini59.dev</span>"));
+    assert.ok(!html.includes("Mini Apps"));
+    assert.ok(!html.includes("등록된 미니앱 목록"));
+    assert.ok(!html.includes("Public"));
+    assert.ok(!html.includes(">/apps/pub/<"));
+    assert.ok(!/translate|box-shadow|indigo|#4f46e5/.test(html));
+    // public 앱은 자물쇠 없음, private 앱만 자물쇠 + 접근 가능 표시
+    assert.ok(html.includes('data-app-name="pub" aria-label="Pub"'));
+    assert.ok(html.includes('data-app-name="priv" data-locked="false" aria-label="Priv (비공개)"'));
+    assert.equal(html.match(/title="비공개"/g)?.length, 1);
+    // hub_open_app 트래킹 + 최근 연 앱 기록
+    assert.ok(html.includes('window.miniapp?.track("hub_open_app", { target_app: name })'));
+    assert.ok(html.includes(JSON.stringify(HUB_RECENT_STORAGE_KEY)));
+    assert.equal(HUB_RECENT_STORAGE_KEY, "app:hub:recent");
+    assert.ok(html.includes("data-hub-recent hidden"));
+  });
+
+  it("dims locked private apps and keeps their link so the server sends users to login", () => {
+    const html = renderHubHtml([privateApp]);
+    assert.ok(html.includes('href="/apps/priv/" data-app-name="priv" data-locked="true"'));
+    assert.ok(html.includes("로그인 필요"));
+    assert.ok(html.includes(" opacity-50"));
+  });
+
+  it("renders the header account area: login link, user avatar, admin link", () => {
+    const anon = renderHubHtml([publicApp], { loginUrl: "https://auth.example.com/login?a=1&b=2" });
+    assert.ok(anon.includes('href="https://auth.example.com/login?a=1&amp;b=2"'));
+    assert.ok(anon.includes('data-hub-account="login"'));
+
+    const noAuth = renderHubHtml([publicApp]);
+    assert.ok(!noAuth.includes("data-hub-account"));
+
+    const member = renderHubHtml([publicApp], {
+      loginUrl: "https://auth.example.com/login",
+      user: { label: "kim", avatarUrl: "http://insecure.example.com/a.png", isAdmin: false },
+    });
+    assert.ok(member.includes('data-hub-account="user"'));
+    assert.ok(!member.includes("insecure.example.com"), "non-https avatar falls back to initials");
+    assert.ok(member.includes('<span aria-hidden="true">K</span>'));
+    assert.ok(!member.includes('href="/admin"'));
+    assert.ok(!member.includes('data-hub-account="login"'));
+
+    const admin = renderHubHtml([publicApp], {
+      user: { label: "boss", avatarUrl: "https://cdn.example.com/a.png", isAdmin: true },
+    });
+    assert.ok(admin.includes('href="/admin"'));
+    assert.ok(admin.includes('src="https://cdn.example.com/a.png"'));
+  });
+
+  it("links the built hub CSS with a content hash and inlines the theme script", () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "miniapp-hub-assets-"));
+    try {
+      const warn = mock.method(console, "warn", () => {});
+      try {
+        const missing = loadHubAssets(dir);
+        assert.deepEqual(missing, { css: null, cssHash: null, themeScript: null });
+        assert.ok(!renderHubHtml([], { assets: missing }).includes("<link rel=\"stylesheet\""));
+      } finally {
+        warn.mock.restore();
+      }
+
+      fs.writeFileSync(path.join(dir, "hub.css"), "body{color:red}");
+      fs.writeFileSync(path.join(dir, "theme-script.js"), "document.documentElement.dataset.theme='dark'\n");
+      const assets = loadHubAssets(dir);
+      assert.match(assets.cssHash ?? "", /^[0-9a-f]{12}$/);
+      const html = renderHubHtml([], { assets });
+      assert.ok(html.includes(`<link rel="stylesheet" href="${HUB_CSS_PATH}?v=${assets.cssHash}" />`));
+      assert.ok(html.includes("<script>document.documentElement.dataset.theme='dark'</script>"));
+
+      fs.writeFileSync(path.join(dir, "theme-script.js"), "</script><script>alert(1)");
+      assert.equal(loadHubAssets(dir).themeScript, null);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("ships built hub assets in static/hub (web/admin `pnpm build:hub`)", () => {
+    const assets = loadHubAssets(path.resolve(process.cwd(), "static", "hub"));
+    assert.ok(assets.css && assets.css.includes("--panel-2"), "hub.css should contain @bini59/design tokens");
+    assert.ok(assets.css.includes("Pretendard"));
+    assert.ok(assets.themeScript?.includes("data") && assets.themeScript.includes("theme"));
   });
 });

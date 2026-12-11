@@ -195,6 +195,11 @@ function handleAdminApi(
   headOnly: boolean,
   options: AdminOptions,
 ): void {
+  if (pathname === "/api/admin/logout") {
+    handleLogout(req, res, method, headOnly, options);
+    return;
+  }
+
   void verifyAdmin(req, options.authVerifier).then((auth) => {
     if (res.writableEnded) return;
     if (!auth.ok) {
@@ -217,6 +222,10 @@ function handleAdminApi(
           email: auth.email,
           emailVerified: auth.emailVerified,
           role: auth.role,
+          // 321 `/verify` 프로필 그대로 (@bini59/design AuthenticatedUser 형태).
+          name: auth.name,
+          avatarUrl: auth.avatarUrl,
+          membership: auth.membership,
         },
         headOnly,
       );
@@ -255,6 +264,53 @@ function handleAdminApi(
 
     writeJson(res, 404, { error: "Not Found" }, headOnly);
   });
+}
+
+/**
+ * `POST /api/admin/logout`: 321 세션을 폐기하고 321 로그인으로 보낼 URL 을 돌려준다.
+ * 로그인 리다이렉트와 같은 규칙(`AUTH_APP_ORIGIN` + 로컬 경로 return_to)을 쓴다.
+ * 권한이 바뀌어 admin 이 아니게 된 세션도 스스로 로그아웃할 수 있도록 admin 인가 없이 처리한다.
+ */
+function handleLogout(
+  req: IncomingMessage,
+  res: ServerResponse,
+  method: string,
+  headOnly: boolean,
+  options: AdminOptions,
+): void {
+  if (method !== "POST") {
+    writeJson(res, 405, { error: "Method Not Allowed" }, headOnly, { Allow: "POST" });
+    return;
+  }
+  const config = options.authVerifier.getConfig();
+  if (!config) {
+    writeJson(res, 503, { error: "auth_not_configured" }, false);
+    return;
+  }
+  // 강제 로그아웃 CSRF 방지: 다른 사이트(*.bini59.dev 포함)·다른 Origin 에서 온 요청은 거부한다.
+  const fetchSite = req.headers["sec-fetch-site"];
+  const origin = req.headers.origin;
+  if (
+    fetchSite === "cross-site" ||
+    fetchSite === "same-site" ||
+    (origin !== undefined && origin !== config.appOrigin)
+  ) {
+    writeJson(res, 403, { error: "cross_site_request" }, false);
+    return;
+  }
+  req.resume();
+
+  void options.authVerifier
+    .logout(req.headers.cookie)
+    .catch(() => ({ ok: false as const, status: 503 as const, error: "auth_unavailable" as const }))
+    .then((result) => {
+      if (res.writableEnded) return;
+      if (!result.ok) {
+        writeJson(res, result.status, { error: result.error }, false);
+        return;
+      }
+      writeJson(res, 200, { ok: true, redirectTo: buildLoginRedirectUrl(config, "/admin/") }, false);
+    });
 }
 
 function handleAccessUpdate(
