@@ -5,7 +5,6 @@ import path from "node:path";
 import { after, before, describe, it, mock } from "node:test";
 import {
   HUB_CSS_PATH,
-  HUB_RECENT_STORAGE_KEY,
   isReservedAppName,
   loadApps,
   loadHubAssets,
@@ -253,6 +252,8 @@ describe("renderHubHtml", () => {
     const html = renderHubHtml([]);
     assert.ok(html.includes("등록된 미니앱이 없습니다."));
     assert.ok(!html.includes("<ul data-hub-grid"));
+    assert.ok(!html.includes('<input type="search"'));
+    assert.ok(html.includes(">미니앱</h1>"));
   });
 
   const publicApp = {
@@ -264,25 +265,60 @@ describe("renderHubHtml", () => {
   };
   const privateApp = { ...publicApp, name: "priv", title: "Priv", visibility: "private" as const };
 
-  it("renders a launcher grid without the old template chrome (eyebrow, count, Public badge, path)", () => {
+  it("renders a news-card list with title, lead and search, without launcher/template chrome", () => {
     const html = renderHubHtml([publicApp, privateApp], { authenticated: true });
-    assert.ok(html.includes("data-hub-grid"));
+    // 헤더: 전체 폭 흰 배경 + 하단 구분선, sticky
+    assert.ok(html.includes('<header class="sticky top-0 z-10 border-b border-line bg-panel">'));
     assert.ok(html.includes('<img src="https://static.bini59.dev/logo/logo-32.png"'));
     assert.ok(html.includes(">app.bini59.dev</span>"));
+    // 본문: 흰 배경, 회색 페이지 배경 없음
+    assert.ok(html.includes('<body class="min-h-dvh bg-panel">'));
+    assert.ok(html.includes(">미니앱</h1>"));
+    assert.ok(html.includes("작은 도구와 게임을 모아 둔 곳이에요. 설치 없이 브라우저에서 바로 열어 쓸 수 있어요."));
+    assert.ok(html.includes('placeholder="앱 이름이나 설명으로 검색"'));
+    assert.ok(html.includes("data-hub-search"));
+    assert.ok(html.includes("<p data-hub-empty hidden"));
+    assert.ok(html.includes("검색 결과가 없어요."));
+    assert.ok(html.includes("data-hub-grid"));
+    // 검색창: 본문 폭 전체 + 1.5px 진한 테두리, focus 시 accent 테두리/링
+    assert.ok(html.includes("w-full rounded-[10px] border-[1.5px] border-fg-3 bg-panel"));
+    assert.ok(html.includes("focus:border-accent focus:ring-[3px] focus:ring-accent/18"));
+    assert.ok(!html.includes("max-w-[420px]"));
+    // 카드 그리드: 3열 / 900px 이하 2열 / 560px 이하 1열 가로형, gap 24px
+    assert.ok(html.includes("grid-cols-3 gap-6") && html.includes("max-[900px]:grid-cols-2") && html.includes("max-[560px]:grid-cols-1"));
+    assert.ok(html.includes("max-[560px]:grid-cols-[96px_minmax(0,1fr)]"));
+    // 카드: 1px 테두리 + radius 4px, 썸네일은 상단 꽉 채움(16:9) + 하단 구분선
+    assert.ok(html.includes("overflow-hidden rounded-[4px] border border-line bg-panel"));
+    assert.ok(html.includes("hover:border-line-strong"));
+    assert.ok(html.includes("grid aspect-video place-items-center border-b border-line bg-panel-2"));
+    // 검색 대상: title/description/name (소문자)
+    assert.ok(html.includes('data-hub-q="pub public app pub"'));
+    // 제거된 요소: 런처 타일, 최근 연 앱, Public 배지, 경로, 앱 개수
+    assert.ok(!html.includes("data-hub-recent"));
+    assert.ok(!html.includes("app:hub:recent"));
+    assert.ok(!html.includes("data-hub-icon"));
     assert.ok(!html.includes("Mini Apps"));
     assert.ok(!html.includes("등록된 미니앱 목록"));
     assert.ok(!html.includes("Public"));
     assert.ok(!html.includes(">/apps/pub/<"));
-    assert.ok(!/translate|box-shadow|indigo|#4f46e5/.test(html));
-    // public 앱은 자물쇠 없음, private 앱만 자물쇠 + 접근 가능 표시
+    assert.ok(!/\d+개/.test(html));
+    assert.ok(!/translate|shadow-|indigo|#4f46e5/.test(html));
+    // public 앱은 메타에 slug 만, private 앱은 "비공개"(warn) + slug
     assert.ok(html.includes('data-app-name="pub" aria-label="Pub"'));
     assert.ok(html.includes('data-app-name="priv" data-locked="false" aria-label="Priv (비공개)"'));
-    assert.equal(html.match(/title="비공개"/g)?.length, 1);
-    // hub_open_app 트래킹 + 최근 연 앱 기록
-    assert.ok(html.includes('window.miniapp?.track("hub_open_app", { target_app: name })'));
-    assert.ok(html.includes(JSON.stringify(HUB_RECENT_STORAGE_KEY)));
-    assert.equal(HUB_RECENT_STORAGE_KEY, "app:hub:recent");
-    assert.ok(html.includes("data-hub-recent hidden"));
+    assert.equal(html.match(/<span class="font-semibold text-warn">비공개<\/span>/g)?.length, 1);
+    assert.ok(html.includes('<span class="truncate">priv</span>'));
+    // 앱 이름은 카드 링크에만 한 번씩 (허브 앱 목록 파싱 기준)
+    assert.equal(html.match(/data-app-name="/g)?.length, 2);
+    // hub_open_app 트래킹 유지
+    assert.ok(html.includes('window.miniapp?.track("hub_open_app", { target_app: card.dataset.appName })'));
+  });
+
+  it("escapes and lowercases the search text", () => {
+    const html = renderHubHtml([
+      { name: "x", title: 'A"B<C', description: "Déjà & Vu", icon: "x", visibility: "public" },
+    ]);
+    assert.ok(html.includes('data-hub-q="a&quot;b&lt;c déjà &amp; vu x"'));
   });
 
   it("dims locked private apps and keeps their link so the server sends users to login", () => {
