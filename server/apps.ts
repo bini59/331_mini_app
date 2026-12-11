@@ -360,11 +360,8 @@ export interface RenderHubOptions {
 }
 
 export const HUB_LOGO_URL = "https://static.bini59.dev/logo/logo-32.png";
-/** 최근 연 앱 이름 배열 (최신순). 허브 전용 localStorage 키. */
-export const HUB_RECENT_STORAGE_KEY = "app:hub:recent";
-const HUB_RECENT_LIMIT = 4;
 
-const LOCK_ICON = `<svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>`;
+const SEARCH_ICON = `<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>`;
 
 function isHttpsUrl(value: string | null): value is string {
   if (!value) return false;
@@ -386,76 +383,69 @@ function renderHubAccount(user: HubUser | null, loginUrl: string | null): string
       ? `<img src="${escapeHtml(user.avatarUrl)}" alt="" referrerpolicy="no-referrer" class="block size-full object-cover" />`
       : `<span aria-hidden="true">${escapeHtml(initials(user.label))}</span>`;
     const adminLink = user.isAdmin
-      ? `<a href="/admin" class="inline-flex h-8 items-center rounded-pill px-3 text-[13px] font-medium text-fg-2 no-underline hover:bg-panel hover:text-fg hover:no-underline">관리자</a>`
+      ? `<a href="/admin" class="inline-flex h-8 items-center rounded-pill px-3 text-[13px] font-medium text-fg-2 no-underline hover:bg-panel-2 hover:text-fg hover:no-underline">관리자</a>`
       : "";
     return `<div class="flex items-center gap-1.5" data-hub-account="user">
           ${adminLink}
-          <span class="grid size-8 flex-none place-items-center overflow-hidden rounded-full border border-line bg-panel-2 text-[12px] font-semibold text-fg-2" title="${label}" role="img" aria-label="${label} 로그인됨">${avatar}</span>
+          <span class="grid size-8 flex-none place-items-center overflow-hidden rounded-full bg-panel-2 text-[12px] font-semibold text-fg-2" title="${label}" role="img" aria-label="${label} 로그인됨">${avatar}</span>
         </div>`;
   }
   if (loginUrl) {
-    return `<a href="${escapeHtml(loginUrl)}" class="inline-flex h-8 items-center rounded-pill border border-line bg-panel px-3.5 text-[13px] font-semibold text-fg no-underline hover:bg-panel-2 hover:no-underline" data-hub-account="login">로그인</a>`;
+    return `<a href="${escapeHtml(loginUrl)}" class="inline-flex h-8 items-center rounded-pill bg-panel-2 px-3.5 text-[13px] font-medium text-fg-2 no-underline hover:text-fg hover:no-underline" data-hub-account="login">로그인</a>`;
   }
   return "";
 }
 
-function renderHubTile(app: AppManifest, authenticated: boolean): string {
+/** 검색 대상 문자열 (title/description/name, 소문자). 클라이언트 부분일치 필터용. */
+function hubSearchText(app: AppManifest): string {
+  return `${app.title} ${app.description} ${app.name}`.toLowerCase();
+}
+
+function renderHubCard(app: AppManifest, authenticated: boolean): string {
   const href = `/apps/${encodeURIComponent(app.name)}/`;
   const isPrivate = app.visibility === "private";
   // 잠긴 private 앱: 링크는 그대로 두면 서버가 321 로그인으로 보낸 뒤 앱으로 돌아온다.
   const isLocked = isPrivate && !authenticated;
   const lockedAttr = isPrivate ? ` data-locked="${isLocked ? "true" : "false"}"` : "";
   const label = isPrivate ? `${app.title} (비공개${isLocked ? ", 로그인 필요" : ""})` : app.title;
-  const lockBadge = isPrivate
-    ? `<span class="absolute -right-1 -bottom-1 grid size-5 place-items-center rounded-full border border-line bg-panel text-fg-2" title="비공개">${LOCK_ICON}</span>`
-    : "";
-  return `<li class="min-w-0">
-          <a href="${href}" data-app-name="${escapeHtml(app.name)}"${lockedAttr} aria-label="${escapeHtml(label)}" class="flex h-full flex-col items-center rounded-xl px-1.5 pt-3 pb-2.5 text-center text-fg no-underline transition-colors hover:bg-panel hover:no-underline sm:px-2${isLocked ? " opacity-50" : ""}">
-            <span data-hub-icon class="relative grid size-[68px] flex-none place-items-center rounded-[20px] border border-line bg-panel-2 text-[34px] leading-none sm:size-[76px] sm:text-[38px]" aria-hidden="true">${escapeHtml(app.icon)}${lockBadge}</span>
-            <span class="mt-2.5 w-full truncate text-[13.5px] font-semibold tracking-[-0.01em] sm:text-[14px]">${escapeHtml(app.title)}</span>
-            <span class="mt-0.5 line-clamp-2 w-full text-[12px] leading-snug text-fg-3 sm:text-[12.5px]" data-hub-desc>${escapeHtml(app.description)}</span>
+  const privateMeta = isPrivate ? `<span class="font-semibold text-warn">비공개</span>` : "";
+  return `<li class="min-w-0" data-hub-q="${escapeHtml(hubSearchText(app))}">
+          <a href="${href}" data-app-name="${escapeHtml(app.name)}"${lockedAttr} aria-label="${escapeHtml(label)}" class="group block h-full overflow-hidden rounded-[4px] border border-line bg-panel text-fg no-underline transition-colors hover:border-line-strong hover:no-underline max-[560px]:grid max-[560px]:grid-cols-[96px_minmax(0,1fr)] ${isLocked ? "opacity-50" : ""}">
+            <span data-hub-thumb class="grid aspect-video place-items-center border-b border-line bg-panel-2 text-[56px] leading-none transition-colors group-hover:bg-[color-mix(in_srgb,var(--panel-2),var(--fg)_6%)] max-[560px]:aspect-auto max-[560px]:h-full max-[560px]:min-h-24 max-[560px]:border-r max-[560px]:border-b-0 max-[560px]:text-[36px]" aria-hidden="true">${escapeHtml(app.icon)}</span>
+            <div class="min-w-0 px-4 pt-3.5 pb-[18px] max-[560px]:px-3 max-[560px]:pt-2.5 max-[560px]:pb-3">
+              <span class="flex items-center gap-2 text-[12px] text-fg-3">${privateMeta}<span class="truncate">${escapeHtml(app.name)}</span></span>
+              <h3 class="mt-1.5 mb-0 text-[18px] font-bold tracking-[-0.01em] text-fg underline-offset-[3px] group-hover:underline max-[560px]:mt-0.5 max-[560px]:text-[16px]">${escapeHtml(app.title)}</h3>
+              <p class="mt-1.5 mb-0 line-clamp-2 text-[14px] leading-[1.55] text-fg-2 max-[560px]:mt-1 max-[560px]:text-[13px]">${escapeHtml(app.description)}</p>
+            </div>
           </a>
         </li>`;
 }
 
 const HUB_SCRIPT = `(() => {
-  const KEY = ${JSON.stringify(HUB_RECENT_STORAGE_KEY)};
-  const LIMIT = ${HUB_RECENT_LIMIT};
-  const readRecent = () => {
-    try {
-      const v = JSON.parse(localStorage.getItem(KEY) || "[]");
-      return Array.isArray(v) ? [...new Set(v.filter((n) => typeof n === "string"))] : [];
-    } catch (e) {
-      return [];
-    }
-  };
+  const input = document.querySelector("[data-hub-search]");
   const grid = document.querySelector("[data-hub-grid]");
-  const recent = document.querySelector("[data-hub-recent]");
-  const recentList = document.querySelector("[data-hub-recent-list]");
-  if (grid && recent && recentList) {
-    const tiles = new Map();
-    grid.querySelectorAll("a[data-app-name]").forEach((a) => tiles.set(a.dataset.appName, a.closest("li")));
-    // 지금 보이는 앱(가시성 규칙 적용 후)만 최근 행에 올린다.
-    readRecent()
-      .filter((name) => tiles.has(name))
-      .slice(0, LIMIT)
-      .forEach((name) => recentList.appendChild(tiles.get(name).cloneNode(true)));
-    if (recentList.children.length > 0) recent.hidden = false;
+  const empty = document.querySelector("[data-hub-empty]");
+  if (input && grid && empty) {
+    const items = Array.from(grid.querySelectorAll("li[data-hub-q]"));
+    const filter = () => {
+      const q = input.value.trim().toLowerCase();
+      let shown = 0;
+      items.forEach((li) => {
+        const match = !q || li.dataset.hubQ.includes(q);
+        li.hidden = !match;
+        if (match) shown += 1;
+      });
+      empty.hidden = shown > 0;
+    };
+    input.addEventListener("input", filter);
   }
   document.addEventListener("click", (e) => {
     const target = e.target instanceof Element ? e.target : null;
-    const tile = target?.closest("a[data-app-name]");
-    if (!tile) return;
-    const name = tile.dataset.appName;
-    try {
-      const next = [name, ...readRecent().filter((n) => n !== name)].slice(0, 12);
-      localStorage.setItem(KEY, JSON.stringify(next));
-    } catch (err) {}
-    window.miniapp?.track("hub_open_app", { target_app: name });
+    const card = target?.closest("a[data-app-name]");
+    if (!card) return;
+    window.miniapp?.track("hub_open_app", { target_app: card.dataset.appName });
   });
 })();`;
-
-const GRID_COLS = "grid grid-cols-3 gap-x-2 gap-y-3 sm:grid-cols-4 sm:gap-x-3 lg:grid-cols-5";
 
 export function renderHubHtml(apps: AppManifest[], options: RenderHubOptions = {}): string {
   const authenticated = options.authenticated === true;
@@ -471,18 +461,20 @@ export function renderHubHtml(apps: AppManifest[], options: RenderHubOptions = {
 
   const content =
     apps.length === 0
-      ? `<div class="mt-6 rounded-xl border border-dashed border-line bg-panel px-6 py-10 text-center">
+      ? `<div class="mt-10 rounded-xl bg-panel-2 px-6 py-10 text-center">
           <p class="m-0 text-[15px] font-semibold text-fg">등록된 미니앱이 없습니다.</p>
           <p class="mt-1.5 mb-0 text-[13px] text-fg-3"><code class="font-mono">apps/_template/</code>을 복사해 새 미니앱을 추가해 보세요.</p>
         </div>`
-      : `<section data-hub-recent hidden class="mb-4 border-b border-line pb-4">
-          <h2 class="mx-1.5 mt-0 mb-1 text-[12px] font-semibold text-fg-3">최근 사용</h2>
-          <ul data-hub-recent-list class="m-0 grid list-none grid-cols-4 gap-x-2 p-0 sm:gap-x-3 lg:grid-cols-5 [&_[data-hub-desc]]:hidden max-sm:[&_[data-hub-icon]]:size-14 max-sm:[&_[data-hub-icon]]:text-[28px]"></ul>
-        </section>
-        <h2 class="sr-only">미니앱</h2>
-        <ul data-hub-grid class="m-0 list-none p-0 ${GRID_COLS}">
-        ${apps.map((app) => renderHubTile(app, authenticated)).join("\n        ")}
-        </ul>`;
+      : `<label class="relative mt-7 mb-10 block max-[560px]:mt-5 max-[560px]:mb-6">
+          <span class="sr-only">미니앱 검색</span>
+          <span class="pointer-events-none absolute top-[17px] left-4 text-fg-2 max-[560px]:top-[15px]">${SEARCH_ICON}</span>
+          <input type="search" data-hub-search placeholder="앱 이름이나 설명으로 검색" autocomplete="off" class="h-[52px] w-full rounded-[10px] border-[1.5px] border-fg-3 bg-panel pr-4 pl-[46px] text-[16px] text-fg outline-none transition-[border-color,box-shadow] focus:border-accent focus:ring-[3px] focus:ring-accent/18 focus-visible:outline-none max-[560px]:h-12" />
+        </label>
+        <h2 class="sr-only">미니앱 목록</h2>
+        <ul data-hub-grid class="m-0 grid list-none grid-cols-3 gap-6 p-0 max-[900px]:grid-cols-2 max-[560px]:grid-cols-1 max-[560px]:gap-3">
+        ${apps.map((app) => renderHubCard(app, authenticated)).join("\n        ")}
+        </ul>
+        <p data-hub-empty hidden class="m-0 text-[14px] text-fg-3">검색 결과가 없어요.</p>`;
 
   return `<!doctype html>
 <html lang="ko">
@@ -493,20 +485,22 @@ export function renderHubHtml(apps: AppManifest[], options: RenderHubOptions = {
     <meta name="description" content="app.bini59.dev 미니앱 모음" />
     <link rel="icon" type="image/png" sizes="32x32" href="${HUB_LOGO_URL}" />${themeScriptTag}${cssTag}
   </head>
-  <body class="min-h-dvh">
-    <div class="mx-auto max-w-[1040px] px-4 sm:px-8">
-      <header class="flex h-16 items-center gap-3">
+  <body class="min-h-dvh bg-panel">
+    <header class="sticky top-0 z-10 border-b border-line bg-panel">
+      <div class="mx-auto flex h-14 max-w-[1120px] items-center gap-3 px-6 max-[560px]:px-[18px]">
         <a href="/apps" class="flex min-w-0 items-center gap-2 text-fg no-underline hover:no-underline">
-          <img src="${HUB_LOGO_URL}" alt="" width="24" height="24" class="size-6 flex-none rounded-[7px]" />
-          <span class="truncate text-[14px] font-semibold tracking-[-0.01em]">app.bini59.dev</span>
+          <img src="${HUB_LOGO_URL}" alt="" width="22" height="22" class="size-[22px] flex-none rounded-[6px]" />
+          <span class="truncate text-[15px] font-bold tracking-[-0.01em]">app.bini59.dev</span>
         </a>
         <span class="flex-1"></span>
         ${renderHubAccount(user, loginUrl)}
-      </header>
-      <main class="pt-2 pb-16 sm:pt-6">
-        ${content}
-      </main>
-    </div>
+      </div>
+    </header>
+    <main class="mx-auto max-w-[1120px] px-6 pt-12 pb-20 max-[560px]:px-[18px] max-[560px]:pt-7 max-[560px]:pb-15">
+      <h1 class="m-0 text-[28px] font-bold tracking-[-0.02em] text-fg">미니앱</h1>
+      <p class="mt-2 mb-0 text-[15px] leading-[1.6] text-fg-2">작은 도구와 게임을 모아 둔 곳이에요. 설치 없이 브라우저에서 바로 열어 쓸 수 있어요.</p>
+      ${content}
+    </main>
     <script>${HUB_SCRIPT}</script>
   </body>
 </html>
