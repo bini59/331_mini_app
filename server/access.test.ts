@@ -5,6 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import { after, before, beforeEach, describe, it } from "node:test";
 import {
+  AppAccessResolver,
   AppAccessStore,
   canAccessPrivateApp,
   MAX_ALLOWED_EMAILS,
@@ -166,6 +167,29 @@ describe("AppAccessStore & effective visibility", () => {
     }
   });
 
+  it("fails closed (private, no allowlist) when the DB read fails; strict mode throws", () => {
+    const store = new AppAccessStore(dataDir);
+    store.close(); // 이후 조회는 예외
+    const quietError = console.error;
+    console.error = () => {};
+    try {
+      const resolver = new AppAccessResolver(store);
+      assert.deepEqual(resolver.getEffective(PUBLIC_MANIFEST), {
+        visibility: "private",
+        allowedEmails: [],
+        override: null,
+      });
+      const all = resolver.getEffectiveAll([{ manifest: PUBLIC_MANIFEST, rootDir: dataDir }]);
+      assert.equal(all.get("open-app")?.visibility, "private");
+      assert.throws(() => new AppAccessResolver(store, { strict: true }).getEffective(PUBLIC_MANIFEST));
+      // 저장소 자체가 없으면 manifest 값
+      assert.equal(new AppAccessResolver(undefined).getEffectiveVisibility(PUBLIC_MANIFEST), "public");
+    } finally {
+      console.error = quietError;
+      fs.rmSync(dataDir, { recursive: true, force: true });
+    }
+  });
+
   it("persists across store instances (same miniapp.db as KV)", () => {
     const a = new AppAccessStore(dataDir);
     a.set("open-app", "private", ["x@example.com"], "admin");
@@ -313,6 +337,17 @@ describe("admin access API + private app enforcement (integration)", () => {
       body: JSON.stringify({ visibility: "public", allowedEmails: [] }),
     });
     assert.equal(form.status, 415);
+
+    const crossSite = await fetch(`${baseUrl}/api/admin/apps/secret-app/access`, {
+      method: "DELETE",
+      headers: { ...admin, "Sec-Fetch-Site": "same-site" },
+    });
+    assert.equal(crossSite.status, 403);
+    assert.equal(
+      (await putAccess("secret-app", { visibility: "public", allowedEmails: [] }, { ...admin, "Sec-Fetch-Site": "cross-site" }))
+        .status,
+      403,
+    );
 
     const badJson = await fetch(`${baseUrl}/api/admin/apps/secret-app/access`, {
       method: "PUT",

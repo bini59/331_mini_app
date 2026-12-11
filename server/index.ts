@@ -729,13 +729,10 @@ export function handleRequest(
   }
 
   if (pathname === "/apps" && isReadMethod) {
-    const overrides = access.listOverrides();
+    const effective = access.getEffectiveAll(registry.apps);
     const entries = registry.apps.map((app) => {
-      const override = overrides.get(app.manifest.name);
-      return {
-        manifest: { ...app.manifest, visibility: override?.visibility ?? app.manifest.visibility },
-        allowedEmails: override?.allowedEmails ?? [],
-      };
+      const { visibility, allowedEmails } = effective.get(app.manifest.name)!;
+      return { manifest: { ...app.manifest, visibility }, allowedEmails };
     });
     const hasPrivateApps = entries.some((entry) => entry.manifest.visibility === "private");
     if (!hasPrivateApps) {

@@ -223,14 +223,23 @@ function handleAdminApi(
       return;
     }
 
-    const access = new AppAccessResolver(options.accessStore);
+    // 관리자 화면은 DB 조회 실패를 숨기지 않는다 (manifest 값을 보고 저장해 override 를 덮어쓰지 않도록).
+    const access = new AppAccessResolver(options.accessStore, { strict: true });
 
     if (pathname === "/api/admin/apps") {
       if (!isRead) {
         writeJson(res, 405, { error: "Method Not Allowed" }, headOnly, { Allow: "GET, HEAD" });
         return;
       }
-      writeJson(res, 200, { apps: summarizeApps(options.apps, access) }, headOnly);
+      let apps: AdminAppSummary[];
+      try {
+        apps = summarizeApps(options.apps, access);
+      } catch (err) {
+        console.error("[miniapp] app_access list failed:", err);
+        writeJson(res, 500, { error: "Internal Server Error" }, headOnly);
+        return;
+      }
+      writeJson(res, 200, { apps }, headOnly);
       return;
     }
 
@@ -274,6 +283,22 @@ function handleAccessUpdate(
     return;
   }
 
+  // 다른 사이트(*.bini59.dev 포함)에서 온 변경 요청은 거부한다 (브라우저가 보내는 Fetch Metadata).
+  const fetchSite = req.headers["sec-fetch-site"];
+  if (fetchSite === "cross-site" || fetchSite === "same-site") {
+    writeJson(res, 403, { error: "cross_site_request" }, false);
+    return;
+  }
+
+  const respondWithApp = () => {
+    try {
+      writeJson(res, 200, { app: summarizeApp(app.manifest, access) }, false);
+    } catch (err) {
+      console.error("[miniapp] app_access read failed:", err);
+      writeJson(res, 500, { error: "Internal Server Error" }, false);
+    }
+  };
+
   if (method === "DELETE") {
     // override 를 지워 manifest 기본값으로 되돌린다.
     try {
@@ -283,7 +308,7 @@ function handleAccessUpdate(
       writeJson(res, 500, { error: "Internal Server Error" }, false);
       return;
     }
-    writeJson(res, 200, { app: summarizeApp(app.manifest, access) }, false);
+    respondWithApp();
     return;
   }
 
@@ -344,7 +369,7 @@ function handleAccessUpdate(
       writeJson(res, 500, { error: "Internal Server Error" }, false);
       return;
     }
-    writeJson(res, 200, { app: summarizeApp(app.manifest, access) }, false);
+    respondWithApp();
   });
 }
 

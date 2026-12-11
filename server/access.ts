@@ -201,36 +201,52 @@ export function resolveEffectiveAccess(
   return { visibility: manifest.visibility, allowedEmails: [], override: null };
 }
 
+/** 조회 실패 시 쓰는 fail-closed 값: private + 허용 이메일 없음 (admin/owner 만 접근). */
+const FAIL_CLOSED: EffectiveAccess = { visibility: "private", allowedEmails: [], override: null };
+
 /**
- * 앱 이름으로 유효 visibility 를 조회한다. 저장소가 없거나 조회에 실패하면 manifest 값을 쓴다
- * (DB 장애 시에도 manifest 상 private 앱은 계속 private 으로 유지된다).
+ * 앱 이름으로 유효 visibility 를 조회한다. 저장소가 없으면 manifest 값을 쓴다.
+ * 조회에 실패하면 (DB 잠금·손상 등) fail closed: private 으로 취급해 관리자가 private 으로 바꾼
+ * 앱이 manifest(public) 로 열리는 일이 없게 한다. `strict` 이면 예외를 그대로 던진다 (관리자 API 용).
  */
 export class AppAccessResolver {
-  constructor(private readonly store: AppAccessStore | undefined) {}
-
-  getOverride(appName: string): AppAccessOverride | null {
-    if (!this.store) return null;
-    try {
-      return this.store.get(appName);
-    } catch (err) {
-      console.error("[miniapp] app_access read failed:", err);
-      return null;
-    }
-  }
-
-  listOverrides(): Map<string, AppAccessOverride> {
-    if (!this.store) return new Map();
-    try {
-      return this.store.list();
-    } catch (err) {
-      console.error("[miniapp] app_access list failed:", err);
-      return new Map();
-    }
-  }
+  constructor(
+    private readonly store: AppAccessStore | undefined,
+    private readonly options: { strict?: boolean } = {},
+  ) {}
 
   getEffective(app: RegisteredApp | AppManifest): EffectiveAccess {
     const manifest = "manifest" in app ? app.manifest : app;
-    return resolveEffectiveAccess(manifest, this.getOverride(manifest.name));
+    if (!this.store) return resolveEffectiveAccess(manifest, null);
+    try {
+      return resolveEffectiveAccess(manifest, this.store.get(manifest.name));
+    } catch (err) {
+      if (this.options.strict) throw err;
+      console.error("[miniapp] app_access read failed (fail closed):", err);
+      return FAIL_CLOSED;
+    }
+  }
+
+  /** 여러 앱을 한 번에 조회한다 (허브). 실패 시 모든 앱을 fail-closed 로 취급한다. */
+  getEffectiveAll(apps: readonly RegisteredApp[]): Map<string, EffectiveAccess> {
+    const result = new Map<string, EffectiveAccess>();
+    let overrides: Map<string, AppAccessOverride> | null = new Map();
+    if (this.store) {
+      try {
+        overrides = this.store.list();
+      } catch (err) {
+        if (this.options.strict) throw err;
+        console.error("[miniapp] app_access list failed (fail closed):", err);
+        overrides = null;
+      }
+    }
+    for (const app of apps) {
+      result.set(
+        app.manifest.name,
+        overrides ? resolveEffectiveAccess(app.manifest, overrides.get(app.manifest.name)) : FAIL_CLOSED,
+      );
+    }
+    return result;
   }
 
   getEffectiveVisibility(app: RegisteredApp | AppManifest): AppVisibility {

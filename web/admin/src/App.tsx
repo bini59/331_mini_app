@@ -62,38 +62,48 @@ function splitEmails(raw: string): string[] {
     .filter(Boolean)
 }
 
+type MergeResult = { ok: true; emails: string[] } | { ok: false; error: string }
+
+/** 입력 중인 텍스트를 기존 목록에 합친다. 형식 오류나 상한 초과면 실패. */
+function mergeDraft(emails: string[], draft: string): MergeResult {
+  const parts = splitEmails(draft)
+  const invalid = parts.filter((email) => !EMAIL_RE.test(email))
+  if (invalid.length > 0) return { ok: false, error: `이메일 형식이 아닙니다: ${invalid.join(', ')}` }
+  const next = [...emails]
+  for (const email of parts) if (!next.includes(email)) next.push(email)
+  if (next.length > MAX_EMAILS) return { ok: false, error: `최대 ${MAX_EMAILS}개까지 등록할 수 있습니다.` }
+  return { ok: true, emails: next }
+}
+
 function EmailChipsInput({
   emails,
   onChange,
+  draft,
+  onDraftChange,
+  error,
+  onError,
   disabled,
   appName,
 }: {
   emails: string[]
   onChange: (next: string[]) => void
+  draft: string
+  onDraftChange: (draft: string) => void
+  error: string | undefined
+  onError: (error: string | undefined) => void
   disabled?: boolean
   appName: string
 }) {
-  const [draft, setDraft] = useState('')
-  const [error, setError] = useState<string | undefined>()
-
-  const commit = (raw: string): boolean => {
-    const parts = splitEmails(raw)
-    if (parts.length === 0) return true
-    const invalid = parts.filter((email) => !EMAIL_RE.test(email))
-    if (invalid.length > 0) {
-      setError(`이메일 형식이 아닙니다: ${invalid.join(', ')}`)
-      return false
+  const commit = (raw: string) => {
+    if (splitEmails(raw).length === 0) return
+    const result = mergeDraft(emails, raw)
+    if (!result.ok) {
+      onError(result.error)
+      return
     }
-    const next = [...emails]
-    for (const email of parts) if (!next.includes(email)) next.push(email)
-    if (next.length > MAX_EMAILS) {
-      setError(`최대 ${MAX_EMAILS}개까지 등록할 수 있습니다.`)
-      return false
-    }
-    setError(undefined)
-    onChange(next)
-    setDraft('')
-    return true
+    onError(undefined)
+    onChange(result.emails)
+    onDraftChange('')
   }
 
   return (
@@ -130,16 +140,14 @@ function EmailChipsInput({
         error={error}
         hint={`${emails.length}/${MAX_EMAILS} · 321 SSO에서 인증된 이메일만 허용됩니다`}
         onChange={(e) => {
-          setDraft(e.target.value)
-          if (error) setError(undefined)
+          onDraftChange(e.target.value)
+          if (error) onError(undefined)
         }}
         onKeyDown={(e) => {
           if (e.nativeEvent.isComposing) return
           if (e.key === 'Enter' || e.key === ',' || e.key === ';') {
             e.preventDefault()
             commit(draft)
-          } else if (e.key === 'Backspace' && draft === '' && emails.length > 0) {
-            onChange(emails.slice(0, -1))
           }
         }}
         onBlur={() => commit(draft)}
@@ -170,14 +178,41 @@ function AppAccessRow({
 }) {
   const [visibility, setVisibility] = useState<AppVisibility>(app.visibility)
   const [emails, setEmails] = useState<string[]>(app.allowedEmails)
+  const [draft, setDraft] = useState('')
+  const [draftError, setDraftError] = useState<string | undefined>()
   const [saving, setSaving] = useState(false)
 
-  useEffect(() => {
-    setVisibility(app.visibility)
-    setEmails(app.allowedEmails)
-  }, [app])
+  const resetForm = (source: AdminApp) => {
+    setVisibility(source.visibility)
+    setEmails(source.allowedEmails)
+    setDraft('')
+    setDraftError(undefined)
+  }
 
-  const dirty = visibility !== app.visibility || !sameList(emails, app.allowedEmails)
+  useEffect(() => resetForm(app), [app])
+
+  const hasDraft = visibility === 'private' && splitEmails(draft).length > 0
+  const dirty = visibility !== app.visibility || !sameList(emails, app.allowedEmails) || hasDraft
+
+  const save = () => {
+    // 입력창에 남은(아직 칩이 안 된) 이메일도 함께 저장한다. 형식 오류면 저장하지 않는다.
+    let nextEmails = emails
+    if (hasDraft) {
+      const merged = mergeDraft(emails, draft)
+      if (!merged.ok) {
+        setDraftError(merged.error)
+        notify({ tone: 'danger', message: `${app.name} 저장 안 됨: ${merged.error}` })
+        return
+      }
+      nextEmails = merged.emails
+      setEmails(nextEmails)
+      setDraft('')
+    }
+    void run(
+      () => updateAccess(app.name, visibility, nextEmails),
+      `${app.name}: ${visibility}${visibility === 'private' ? ` · 허용 이메일 ${nextEmails.length}개` : ''} 저장했습니다.`,
+    )
+  }
 
   const run = async (action: () => Promise<AdminApp>, success: string) => {
     setSaving(true)
@@ -234,7 +269,16 @@ function AppAccessRow({
 
       {visibility === 'private' && (
         <div className="sm:pl-8">
-          <EmailChipsInput emails={emails} onChange={setEmails} disabled={saving} appName={app.name} />
+          <EmailChipsInput
+            emails={emails}
+            onChange={setEmails}
+            draft={draft}
+            onDraftChange={setDraft}
+            error={draftError}
+            onError={setDraftError}
+            disabled={saving}
+            appName={app.name}
+          />
         </div>
       )}
 
@@ -254,10 +298,7 @@ function AppAccessRow({
           <Button
             size="sm"
             disabled={saving}
-            onClick={() => {
-              setVisibility(app.visibility)
-              setEmails(app.allowedEmails)
-            }}
+            onClick={() => resetForm(app)}
           >
             취소
           </Button>
@@ -266,12 +307,9 @@ function AppAccessRow({
           variant="accent"
           size="sm"
           disabled={!dirty || saving}
-          onClick={() =>
-            void run(
-              () => updateAccess(app.name, visibility, emails),
-              `${app.name}: ${visibility}${visibility === 'private' ? ` · 허용 이메일 ${emails.length}개` : ''} 저장했습니다.`,
-            )
-          }
+          // 입력창 blur 보다 먼저 처리해 클릭 한 번으로 저장되게 한다.
+          onMouseDown={(e) => e.preventDefault()}
+          onClick={save}
         >
           {saving ? '저장 중…' : '저장'}
         </Button>
@@ -316,7 +354,7 @@ function Toasts({ toasts, onDismiss }: { toasts: Toast[]; onDismiss: (id: number
           key={toast.id}
           role={toast.tone === 'danger' ? 'alert' : 'status'}
           className={`pointer-events-auto flex items-start gap-2 rounded-lg border px-3.5 py-3 text-[13px] shadow-lg ${
-            toast.tone === 'ok' ? 'border-line bg-panel text-fg' : 'border-danger bg-danger-soft text-danger'
+            toast.tone === 'ok' ? 'border-line bg-panel text-fg' : 'border-danger bg-panel text-danger'
           }`}
         >
           <span aria-hidden>{toast.tone === 'ok' ? '✅' : '⚠️'}</span>
