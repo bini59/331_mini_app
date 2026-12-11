@@ -478,7 +478,11 @@ export class AuthVerifier {
 
       const result = await this.verifySingleSid(this.config, sid);
       if (result.ok) {
-        this.setCached(sidHash, result.identity);
+        // 어떤 정책(owner/admin)도 통과하지 못하는 신원은 캐시하지 않는다:
+        // 권한이 부여·활성화되면 다음 요청에 바로 반영되도록 (기존 owner 캐시 동작과 동일).
+        if (isActiveOwner(this.config, result.identity) || isActiveAdmin(result.identity)) {
+          this.setCached(sidHash, result.identity);
+        }
         return result;
       }
 

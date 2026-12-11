@@ -59,12 +59,16 @@ const verifyFetch: AuthFetch = async (_url, init) => {
   return new Response(JSON.stringify(session), { status: 200 });
 };
 
-function rawGetStatus(baseUrl: string, rawPath: string, headers: Record<string, string>): Promise<number> {
+function rawGet(
+  baseUrl: string,
+  rawPath: string,
+  headers: Record<string, string>,
+): Promise<{ status: number; cacheControl: string | undefined }> {
   const { hostname, port } = new URL(baseUrl);
   return new Promise((resolve, reject) => {
     const req = http.request({ hostname, port, path: rawPath, method: "GET", headers }, (res) => {
       res.resume();
-      resolve(res.statusCode ?? 0);
+      resolve({ status: res.statusCode ?? 0, cacheControl: res.headers["cache-control"] });
     });
     req.on("error", reject);
     req.end();
@@ -165,6 +169,14 @@ describe("AuthVerifier admin policy & identity", () => {
     const ownerAsAdmin = await verifier.verifyCookieHeader("sid=owner_sid", "admin");
     assert.equal(ownerAsAdmin.ok, false);
     assert.equal(ownerAsAdmin.status, 403);
+
+    // 어떤 정책도 통과 못 하는 신원(member, 비활성 admin)은 캐시하지 않아 권한 변경이 즉시 반영된다
+    const before = calls;
+    await verifier.verifyCookieHeader("sid=member_sid", "admin");
+    await verifier.verifyCookieHeader("sid=member_sid", "admin");
+    await verifier.verifyCookieHeader("sid=inactive_admin_sid", "admin");
+    await verifier.verifyCookieHeader("sid=inactive_admin_sid", "admin");
+    assert.equal(calls, before + 4);
   });
 });
 
@@ -239,6 +251,10 @@ describe("/admin and /api/admin/* authorization", () => {
       assert.deepEqual(await api.json(), { error: "access_denied" });
     }
 
+    // 인가 실패한 비-admin 요청도 API 는 메서드와 무관하게 401/403 이 먼저 (405 아님)
+    const anonPost = await fetch(`${srv.baseUrl}/api/admin/apps`, { method: "POST" });
+    assert.equal(anonPost.status, 401);
+
     // 기존 private 앱 동작(AUTH_OWNER_USER_IDS)은 그대로
     const ownerApp = await fetch(`${srv.baseUrl}/apps/secret-app/`, { headers: { Cookie: "sid=owner_sid" } });
     assert.equal(ownerApp.status, 200);
@@ -277,8 +293,14 @@ describe("/admin and /api/admin/* authorization", () => {
 
     // fetch()는 ".."를 정규화하므로 raw 경로로 보낸다
     for (const rawPath of ["/admin/../apps/public-app/manifest.json", "/admin/%2e%2e/%2e%2e/package.json"]) {
-      assert.equal(await rawGetStatus(srv.baseUrl, rawPath, headers), 403, rawPath);
+      const raw = await rawGet(srv.baseUrl, rawPath, headers);
+      assert.equal(raw.status, 403, rawPath);
+      assert.equal(raw.cacheControl, "private, no-store", rawPath);
     }
+
+    const missingAsset = await fetch(`${srv.baseUrl}/admin/assets/index-OLD.js`, { headers });
+    assert.equal(missingAsset.status, 404);
+    assert.equal(missingAsset.headers.get("cache-control"), "private, no-store");
 
     const post = await fetch(`${srv.baseUrl}/admin`, { method: "POST", headers });
     assert.equal(post.status, 405);

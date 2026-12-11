@@ -1,4 +1,5 @@
 import fs from "node:fs";
+import path from "node:path";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { resolveAppFile, type AppManifest, type RegisteredApp } from "./apps.js";
 import {
@@ -200,6 +201,15 @@ function handleAdminPage(
     // "/admin" 과 "/admin/" 은 SPA 루트, 그 외 하위 경로는 정적 파일 또는 index.html fallback.
     const subpath = url.pathname === "/admin" ? "" : url.pathname.slice("/admin/".length);
     const resolved = resolveAppFile(options.uiDir, subpath);
+    // 해시된 빌드 에셋이 없으면 (재배포 후 오래된 탭 등) index.html 대신 404 — 모듈 MIME 오류 방지
+    if (
+      resolved.status === "ok" &&
+      subpath.startsWith("assets/") &&
+      resolved.filePath.endsWith(`${path.sep}index.html`)
+    ) {
+      writeJson(res, 404, { error: "Not Found" }, headOnly);
+      return;
+    }
     if (resolved.status !== "ok") {
       const statusCode =
         resolved.status === "bad_request" ? 400 : resolved.status === "forbidden" ? 403 : 404;

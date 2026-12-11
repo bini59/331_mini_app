@@ -2,7 +2,7 @@ import fs from "node:fs";
 import http, { type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
-import { handleAdminRequest, type AdminOptions } from "./admin.js";
+import { ADMIN_CACHE_HEADERS, handleAdminRequest, type AdminOptions } from "./admin.js";
 import { injectAnalytics, isHtmlContentType, shouldInjectAnalytics } from "./analytics.js";
 import { loadApps, renderHubHtml, resolveAppFile, type RegisteredApp } from "./apps.js";
 import {
@@ -683,12 +683,13 @@ export function handleRequest(
   const rawUrl = req.url ?? "/";
 
   const rawPathStatus = checkRawAppsPath(rawUrl);
+  const rawPathHeaders = rawUrl.startsWith("/admin/") ? ADMIN_CACHE_HEADERS : undefined;
   if (rawPathStatus === "forbidden") {
-    sendJson(res, 403, { error: "Forbidden" }, headOnly);
+    sendJson(res, 403, { error: "Forbidden" }, headOnly, rawPathHeaders);
     return;
   }
   if (rawPathStatus === "bad_request") {
-    sendJson(res, 400, { error: "Bad Request" }, headOnly);
+    sendJson(res, 400, { error: "Bad Request" }, headOnly, rawPathHeaders);
     return;
   }
 
