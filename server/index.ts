@@ -5,6 +5,20 @@ import { pathToFileURL } from "node:url";
 import { injectAnalytics, isHtmlContentType, shouldInjectAnalytics } from "./analytics.js";
 import { loadApps, renderHubHtml, resolveAppFile, type RegisteredApp } from "./apps.js";
 import {
+  handleN2cAdsRequest,
+  N2cAdsService,
+  type FetchLike as N2cAdsFetchLike,
+} from "./apps/n2c-ads.js";
+import {
+  AuthVerifier,
+  buildLoginRedirectUrl,
+  loadAuthConfig,
+  renderAuthUnavailableHtml,
+  renderForbiddenHtml,
+  type AuthConfig,
+  type AuthFetch,
+} from "./auth.js";
+import {
   DEFAULT_PEPERO_TREE_SITE,
   handlePeperoTreeRequest,
   PeperoTreeStore,
@@ -30,6 +44,16 @@ export interface ServerConfig {
   peperoTreeSite?: string;
   peperoTreeNow?: () => number;
   ga4MeasurementId?: string;
+  n2cMetaAccessToken?: string;
+  n2cMetaAdAccountId?: string;
+  n2cClarityToken?: string;
+  startN2cAdsScheduler?: boolean;
+  n2cAdsFetch?: N2cAdsFetchLike;
+  n2cAdsNow?: () => number;
+  n2cAdsRefreshCooldownMs?: number;
+  auth?: AuthConfig | null;
+  authFetch?: AuthFetch;
+  authNow?: () => number;
 }
 
 export interface AppRegistry {
@@ -57,6 +81,10 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): ServerConfig {
   const ytGrowthIngestToken = env.YT_GROWTH_INGEST_TOKEN || env.INGEST_TOKEN;
   const peperoTreeSite = env.PEPERO_TREE_SITE?.trim();
   const ga4MeasurementId = env.GA4_MEASUREMENT_ID?.trim();
+  const n2cMetaAccessToken = env.N2C_META_ACCESS_TOKEN?.trim();
+  const n2cMetaAdAccountId = env.N2C_META_AD_ACCOUNT_ID?.trim();
+  const n2cClarityToken = env.N2C_CLARITY_TOKEN?.trim();
+  const auth = loadAuthConfig(env);
 
   const config: ServerConfig = { port: parsedPort, dataDir };
   if (appsDir) {
@@ -70,6 +98,18 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): ServerConfig {
   }
   if (ga4MeasurementId) {
     config.ga4MeasurementId = ga4MeasurementId;
+  }
+  if (n2cMetaAccessToken) {
+    config.n2cMetaAccessToken = n2cMetaAccessToken;
+  }
+  if (n2cMetaAdAccountId) {
+    config.n2cMetaAdAccountId = n2cMetaAdAccountId;
+  }
+  if (n2cClarityToken) {
+    config.n2cClarityToken = n2cClarityToken;
+  }
+  if (auth) {
+    config.auth = auth;
   }
   return config;
 }
@@ -96,19 +136,26 @@ function sendHtml(
   statusCode: number,
   html: string,
   headOnly = false,
+  extraHeaders?: Record<string, string>,
 ): void {
   res.writeHead(statusCode, {
     "Content-Type": "text/html; charset=utf-8",
     "Content-Length": Buffer.byteLength(html),
     "X-Content-Type-Options": "nosniff",
+    ...extraHeaders,
   });
   res.end(headOnly ? undefined : html);
 }
 
-function sendRedirect(res: ServerResponse, location: string): void {
+function sendRedirect(
+  res: ServerResponse,
+  location: string,
+  extraHeaders?: Record<string, string>,
+): void {
   res.writeHead(302, {
     Location: location,
     "Content-Length": 0,
+    ...extraHeaders,
   });
   res.end();
 }
@@ -407,6 +454,214 @@ function handleKvRequest(
   return true;
 }
 
+type PrivateAppTarget =
+  | { kind: "api"; app: RegisteredApp }
+  | { kind: "page"; app: RegisteredApp; missingTrailingSlash: boolean };
+
+function resolvePrivateAppTarget(
+  pathname: string,
+  registry: AppRegistry,
+): PrivateAppTarget | null {
+  if (pathname.startsWith("/api/apps/")) {
+    const rest = pathname.slice("/api/apps/".length);
+    const slashIndex = rest.indexOf("/");
+    const rawAppName = slashIndex === -1 ? rest : rest.slice(0, slashIndex);
+    if (!rawAppName) {
+      return null;
+    }
+    let appName: string;
+    try {
+      appName = decodeURIComponent(rawAppName);
+    } catch {
+      return null;
+    }
+    if (!appName || appName.startsWith("_")) {
+      return null;
+    }
+    const app = registry.byName.get(appName);
+    if (app?.manifest.visibility === "private") {
+      return { kind: "api", app };
+    }
+    return null;
+  }
+
+  if (pathname.startsWith("/apps/")) {
+    const rest = pathname.slice("/apps/".length);
+    const slashIndex = rest.indexOf("/");
+    const rawAppName = slashIndex === -1 ? rest : rest.slice(0, slashIndex);
+    if (!rawAppName) {
+      return null;
+    }
+    let appName: string;
+    try {
+      appName = decodeURIComponent(rawAppName);
+    } catch {
+      return null;
+    }
+    if (!appName || appName.startsWith("_")) {
+      return null;
+    }
+    const app = registry.byName.get(appName);
+    if (app?.manifest.visibility === "private") {
+      return {
+        kind: "page",
+        app,
+        missingTrailingSlash: slashIndex === -1,
+      };
+    }
+  }
+
+  return null;
+}
+
+function dispatchAppRequest(
+  req: IncomingMessage,
+  res: ServerResponse,
+  url: URL,
+  pathname: string,
+  method: string,
+  isReadMethod: boolean,
+  headOnly: boolean,
+  registry: AppRegistry,
+  kvStore: KvStore | undefined,
+  ytGrowthOptions: YtGrowthOptions | undefined,
+  peperoTreeOptions: PeperoTreeOptions | undefined,
+  ga4MeasurementId: string | undefined,
+  privateCacheControl: boolean,
+  n2cAdsService: N2cAdsService | undefined,
+): void {
+  const privateHeaders = privateCacheControl
+    ? { "Cache-Control": "private, no-store" }
+    : undefined;
+
+  if (
+    ytGrowthOptions &&
+    handleYtGrowthRequest(req, res, pathname, method, headOnly, ytGrowthOptions)
+  ) {
+    return;
+  }
+
+  if (
+    peperoTreeOptions &&
+    handlePeperoTreeRequest(req, res, url, method, headOnly, peperoTreeOptions)
+  ) {
+    return;
+  }
+
+  if (handleVarchiveCardRequest(res, pathname, method, headOnly)) {
+    return;
+  }
+
+  if (
+    n2cAdsService &&
+    handleN2cAdsRequest(req, res, pathname, method, headOnly, n2cAdsService)
+  ) {
+    return;
+  }
+
+  if (handleKvRequest(req, res, pathname, method, headOnly, registry, kvStore)) {
+    return;
+  }
+
+  if (pathname.startsWith("/apps/") && isReadMethod) {
+    const rest = pathname.slice("/apps/".length);
+    const slashIndex = rest.indexOf("/");
+
+    if (slashIndex === -1) {
+      const appName = rest;
+      if (appName.startsWith("_") || !registry.byName.has(appName)) {
+        sendJson(res, 404, { error: "Not Found" }, headOnly, privateHeaders);
+        return;
+      }
+      sendRedirect(res, `/apps/${appName}/${url.search}`, privateHeaders);
+      return;
+    }
+
+    const appName = rest.slice(0, slashIndex);
+    const subpath = rest.slice(slashIndex + 1);
+    const app = appName.startsWith("_") ? undefined : registry.byName.get(appName);
+    if (!app) {
+      sendJson(res, 404, { error: "Not Found" }, headOnly, privateHeaders);
+      return;
+    }
+
+    const resolved = resolveAppFile(app.rootDir, subpath);
+    if (resolved.status === "bad_request") {
+      sendJson(res, 400, { error: "Bad Request" }, headOnly, privateHeaders);
+      return;
+    }
+    if (resolved.status === "forbidden") {
+      sendJson(res, 403, { error: "Forbidden" }, headOnly, privateHeaders);
+      return;
+    }
+    if (resolved.status === "not_found") {
+      sendJson(res, 404, { error: "Not Found" }, headOnly, privateHeaders);
+      return;
+    }
+
+    fs.promises
+      .readFile(resolved.filePath)
+      .then((content) => {
+        let payload: Buffer = content;
+        if (
+          ga4MeasurementId?.trim() &&
+          isHtmlContentType(resolved.contentType) &&
+          shouldInjectAnalytics(app.manifest)
+        ) {
+          const injected = injectAnalytics(content.toString("utf8"), {
+            measurementId: ga4MeasurementId,
+            appName: app.manifest.name,
+          });
+          payload = Buffer.from(injected, "utf8");
+        }
+        const total = payload.byteLength;
+        const range = parseByteRange(req.headers.range, total);
+        if (range === "unsatisfiable") {
+          res.writeHead(416, {
+            "Content-Range": `bytes */${total}`,
+            "Content-Length": 0,
+            ...privateHeaders,
+          });
+          res.end();
+          return;
+        }
+        if (range) {
+          const body = payload.subarray(range.start, range.end + 1);
+          res.writeHead(206, {
+            "Content-Type": resolved.contentType,
+            "Content-Length": body.byteLength,
+            "Content-Range": `bytes ${range.start}-${range.end}/${total}`,
+            "Accept-Ranges": "bytes",
+            "X-Content-Type-Options": "nosniff",
+            ...privateHeaders,
+          });
+          res.end(headOnly ? undefined : body);
+          return;
+        }
+        res.writeHead(200, {
+          "Content-Type": resolved.contentType,
+          "Content-Length": total,
+          "Accept-Ranges": "bytes",
+          "X-Content-Type-Options": "nosniff",
+          ...privateHeaders,
+        });
+        res.end(headOnly ? undefined : payload);
+      })
+      .catch(() => {
+        if (!res.headersSent) {
+          sendJson(res, 404, { error: "Not Found" }, headOnly, privateHeaders);
+        } else {
+          res.end();
+        }
+      });
+    return;
+  }
+
+  sendJson(res, 404, { error: "Not Found" }, headOnly, privateHeaders);
+}
+
+const DEFAULT_FAIL_CLOSED_VERIFIER = new AuthVerifier({ config: null });
+
 export function handleRequest(
   req: IncomingMessage,
   res: ServerResponse,
@@ -415,6 +670,8 @@ export function handleRequest(
   ytGrowthOptions?: YtGrowthOptions,
   peperoTreeOptions?: PeperoTreeOptions,
   ga4MeasurementId?: string,
+  n2cAdsService?: N2cAdsService,
+  authVerifier: AuthVerifier = DEFAULT_FAIL_CLOSED_VERIFIER,
 ): void {
   const method = req.method ?? "GET";
   const isReadMethod = method === "GET" || method === "HEAD";
@@ -457,12 +714,33 @@ export function handleRequest(
   }
 
   if (pathname === "/apps" && isReadMethod) {
-    const rawHtml = renderHubHtml(registry.apps.map((app) => app.manifest));
-    const html = injectAnalytics(rawHtml, {
-      measurementId: ga4MeasurementId,
-      appName: "hub",
-    });
-    sendHtml(res, 200, html, headOnly);
+    const hasPrivateApps = registry.apps.some((app) => app.manifest.visibility === "private");
+    if (!hasPrivateApps) {
+      const rawHtml = renderHubHtml(registry.apps.map((app) => app.manifest));
+      const html = injectAnalytics(rawHtml, {
+        measurementId: ga4MeasurementId,
+        appName: "hub",
+      });
+      sendHtml(res, 200, html, headOnly);
+      return;
+    }
+
+    void authVerifier
+      .verifyRequest(req)
+      .then((authResult) => authResult.ok)
+      .catch(() => false)
+      .then((authenticated) => {
+        if (res.writableEnded) return;
+        const rawHtml = renderHubHtml(
+          registry.apps.map((app) => app.manifest),
+          { authenticated },
+        );
+        const html = injectAnalytics(rawHtml, {
+          measurementId: ga4MeasurementId,
+          appName: "hub",
+        });
+        sendHtml(res, 200, html, headOnly, { "Cache-Control": "private, no-store" });
+      });
     return;
   }
 
@@ -476,117 +754,79 @@ export function handleRequest(
     return;
   }
 
-  if (
-    ytGrowthOptions &&
-    handleYtGrowthRequest(req, res, pathname, method, headOnly, ytGrowthOptions)
-  ) {
-    return;
-  }
+  const privateTarget = resolvePrivateAppTarget(pathname, registry);
+  if (privateTarget) {
+    const noStore = { "Cache-Control": "no-store" };
+    void authVerifier
+      .verifyRequest(req)
+      .catch(() => ({ ok: false as const, status: 503 as const, error: "auth_unavailable" as const }))
+      .then((authResult) => {
+        if (res.writableEnded) return;
 
-  if (
-    peperoTreeOptions &&
-    handlePeperoTreeRequest(req, res, url, method, headOnly, peperoTreeOptions)
-  ) {
-    return;
-  }
+        if (!authResult.ok) {
+          if (privateTarget.kind === "api") {
+            sendJson(res, authResult.status, { error: authResult.error }, headOnly, noStore);
+            return;
+          }
 
-  if (handleVarchiveCardRequest(res, pathname, method, headOnly)) {
-    return;
-  }
+          if (authResult.status === 401) {
+            const authConfig = authVerifier.getConfig();
+            if (!authConfig) {
+              sendHtml(res, 503, renderAuthUnavailableHtml("auth_not_configured"), headOnly, noStore);
+              return;
+            }
+            const localPath = privateTarget.missingTrailingSlash
+              ? `/apps/${privateTarget.app.manifest.name}/${url.search}`
+              : `${url.pathname}${url.search}`;
+            sendRedirect(res, buildLoginRedirectUrl(authConfig, localPath), noStore);
+            return;
+          }
 
-  if (handleKvRequest(req, res, pathname, method, headOnly, registry, kvStore)) {
-    return;
-  }
+          if (authResult.status === 403) {
+            sendHtml(res, 403, renderForbiddenHtml(), headOnly, noStore);
+            return;
+          }
 
-  if (pathname.startsWith("/apps/") && isReadMethod) {
-    const rest = pathname.slice("/apps/".length);
-    const slashIndex = rest.indexOf("/");
-
-    if (slashIndex === -1) {
-      const appName = rest;
-      if (appName.startsWith("_") || !registry.byName.has(appName)) {
-        sendJson(res, 404, { error: "Not Found" }, headOnly);
-        return;
-      }
-      sendRedirect(res, `/apps/${appName}/${url.search}`);
-      return;
-    }
-
-    const appName = rest.slice(0, slashIndex);
-    const subpath = rest.slice(slashIndex + 1);
-    const app = appName.startsWith("_") ? undefined : registry.byName.get(appName);
-    if (!app) {
-      sendJson(res, 404, { error: "Not Found" }, headOnly);
-      return;
-    }
-
-    const resolved = resolveAppFile(app.rootDir, subpath);
-    if (resolved.status === "bad_request") {
-      sendJson(res, 400, { error: "Bad Request" }, headOnly);
-      return;
-    }
-    if (resolved.status === "forbidden") {
-      sendJson(res, 403, { error: "Forbidden" }, headOnly);
-      return;
-    }
-    if (resolved.status === "not_found") {
-      sendJson(res, 404, { error: "Not Found" }, headOnly);
-      return;
-    }
-
-    fs.promises
-      .readFile(resolved.filePath)
-      .then((content) => {
-        let payload: Buffer = content;
-        if (
-          ga4MeasurementId?.trim() &&
-          isHtmlContentType(resolved.contentType) &&
-          shouldInjectAnalytics(app.manifest)
-        ) {
-          const injected = injectAnalytics(content.toString("utf8"), {
-            measurementId: ga4MeasurementId,
-            appName: app.manifest.name,
-          });
-          payload = Buffer.from(injected, "utf8");
-        }
-        const total = payload.byteLength;
-        const range = parseByteRange(req.headers.range, total);
-        if (range === "unsatisfiable") {
-          res.writeHead(416, { "Content-Range": `bytes */${total}`, "Content-Length": 0 });
-          res.end();
+          sendHtml(res, 503, renderAuthUnavailableHtml(authResult.error), headOnly, noStore);
           return;
         }
-        if (range) {
-          const body = payload.subarray(range.start, range.end + 1);
-          res.writeHead(206, {
-            "Content-Type": resolved.contentType,
-            "Content-Length": body.byteLength,
-            "Content-Range": `bytes ${range.start}-${range.end}/${total}`,
-            "Accept-Ranges": "bytes",
-            "X-Content-Type-Options": "nosniff",
-          });
-          res.end(headOnly ? undefined : body);
-          return;
-        }
-        res.writeHead(200, {
-          "Content-Type": resolved.contentType,
-          "Content-Length": total,
-          "Accept-Ranges": "bytes",
-          "X-Content-Type-Options": "nosniff",
-        });
-        res.end(headOnly ? undefined : payload);
-      })
-      .catch(() => {
-        if (!res.headersSent) {
-          sendJson(res, 404, { error: "Not Found" }, headOnly);
-        } else {
-          res.end();
-        }
+
+        dispatchAppRequest(
+          req,
+          res,
+          url,
+          pathname,
+          method,
+          isReadMethod,
+          headOnly,
+          registry,
+          kvStore,
+          ytGrowthOptions,
+          peperoTreeOptions,
+          ga4MeasurementId,
+          true,
+          n2cAdsService,
+        );
       });
     return;
   }
 
-  sendJson(res, 404, { error: "Not Found" }, headOnly);
+  dispatchAppRequest(
+    req,
+    res,
+    url,
+    pathname,
+    method,
+    isReadMethod,
+    headOnly,
+    registry,
+    kvStore,
+    ytGrowthOptions,
+    peperoTreeOptions,
+    ga4MeasurementId,
+    false,
+    n2cAdsService,
+  );
 }
 
 export function createServer(config: ServerConfig = loadConfig()): Server {
@@ -613,6 +853,25 @@ export function createServer(config: ServerConfig = loadConfig()): Server {
     ga4MeasurementId,
     analyticsEnabled: peperoTreeApp ? shouldInjectAnalytics(peperoTreeApp.manifest) : true,
   };
+  const authVerifier = new AuthVerifier({
+    config: config.auth ?? null,
+    fetchImpl: config.authFetch,
+    now: config.authNow,
+  });
+
+  const n2cAdsService = new N2cAdsService({
+    dataDir: config.dataDir,
+    metaAccessToken: config.n2cMetaAccessToken,
+    metaAdAccountId: config.n2cMetaAdAccountId,
+    clarityToken: config.n2cClarityToken,
+    fetchImpl: config.n2cAdsFetch,
+    now: config.n2cAdsNow,
+    refreshCooldownMs: config.n2cAdsRefreshCooldownMs,
+  });
+
+  if (config.startN2cAdsScheduler === true) {
+    n2cAdsService.startScheduler();
+  }
 
   const server = http.createServer((req, res) => {
     handleRequest(
@@ -623,10 +882,13 @@ export function createServer(config: ServerConfig = loadConfig()): Server {
       ytGrowthOptions,
       peperoTreeOptions,
       ga4MeasurementId,
+      n2cAdsService,
+      authVerifier,
     );
   });
 
   server.on("close", () => {
+    n2cAdsService.stopScheduler();
     kvStore.close();
     peperoTreeStore.close();
   });
@@ -642,7 +904,7 @@ function isMainModule(): boolean {
 
 if (isMainModule()) {
   const config = loadConfig();
-  const server = createServer(config);
+  const server = createServer({ ...config, startN2cAdsScheduler: true });
 
   server.listen(config.port, "0.0.0.0", () => {
     console.log(

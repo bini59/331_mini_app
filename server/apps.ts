@@ -285,7 +285,12 @@ function escapeHtml(value: string): string {
     .replaceAll("'", "&#39;");
 }
 
-export function renderHubHtml(apps: AppManifest[]): string {
+export interface RenderHubOptions {
+  authenticated?: boolean;
+}
+
+export function renderHubHtml(apps: AppManifest[], options: RenderHubOptions = {}): string {
+  const authenticated = options.authenticated === true;
   const cardsHtml =
     apps.length === 0
       ? `<div class="empty">
@@ -296,12 +301,19 @@ export function renderHubHtml(apps: AppManifest[]): string {
 ${apps
   .map((app) => {
     const href = `/apps/${encodeURIComponent(app.name)}/`;
-    const badgeClass = app.visibility === "private" ? "badge badge-private" : "badge badge-public";
-    const badgeLabel = app.visibility === "private" ? "Private" : "Public";
-    return `          <a class="card" href="${href}" data-app-name="${escapeHtml(app.name)}">
+    const isPrivate = app.visibility === "private";
+    const isLocked = isPrivate && !authenticated;
+    const cardClass = isLocked ? "card card-locked" : "card";
+    const lockedAttr = isPrivate ? ` data-locked="${isLocked ? "true" : "false"}"` : "";
+    const badgesHtml = isPrivate
+      ? isLocked
+        ? `<span class="card-badges"><span class="badge badge-private">🔒 Private</span><span class="badge badge-locked">로그인 필요</span></span>`
+        : `<span class="badge badge-private">🔓 Private</span>`
+      : `<span class="badge badge-public">Public</span>`;
+    return `          <a class="${cardClass}" href="${href}" data-app-name="${escapeHtml(app.name)}"${lockedAttr}>
             <div class="card-header">
               <span class="icon" aria-hidden="true">${escapeHtml(app.icon)}</span>
-              <span class="${badgeClass}">${badgeLabel}</span>
+              ${badgesHtml}
             </div>
             <h2 class="card-title">${escapeHtml(app.title)}</h2>
             <p class="card-desc">${escapeHtml(app.description)}</p>
@@ -332,6 +344,8 @@ ${apps
         --public-text: #047857;
         --private-bg: #fef3c7;
         --private-text: #b45309;
+        --locked-bg: #f1f5f9;
+        --locked-text: #475569;
       }
       @media (prefers-color-scheme: dark) {
         :root {
@@ -347,6 +361,8 @@ ${apps
           --public-text: #34d399;
           --private-bg: rgba(245, 158, 11, 0.16);
           --private-text: #fbbf24;
+          --locked-bg: rgba(148, 163, 184, 0.16);
+          --locked-text: #cbd5e1;
         }
       }
       * {
@@ -405,11 +421,26 @@ ${apps
         transform: translateY(-2px);
         box-shadow: 0 8px 24px rgba(15, 23, 42, 0.08);
       }
+      .card-locked {
+        border-style: dashed;
+      }
+      .card-locked .card-title,
+      .card-locked .card-desc {
+        opacity: 0.85;
+      }
       .card-header {
         display: flex;
         align-items: center;
         justify-content: space-between;
+        gap: 8px;
         margin-bottom: 14px;
+      }
+      .card-badges {
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+        flex-wrap: wrap;
+        justify-content: flex-end;
       }
       .icon {
         font-size: 2rem;
@@ -428,6 +459,10 @@ ${apps
       .badge-private {
         background: var(--private-bg);
         color: var(--private-text);
+      }
+      .badge-locked {
+        background: var(--locked-bg);
+        color: var(--locked-text);
       }
       .card-title {
         margin: 0 0 6px;
