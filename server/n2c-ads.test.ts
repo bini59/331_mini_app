@@ -19,7 +19,34 @@ import {
   type FetchLike,
   type N2cAdsSummaryResponse,
 } from "./apps/n2c-ads.js";
+import { loadAuthConfig, type AuthFetch } from "./auth.js";
 import { createServer, loadConfig } from "./index.js";
+
+const TEST_AUTH_CONFIG = loadAuthConfig({
+  AUTH_ORIGIN: "https://auth.bini59.dev",
+  AUTH_APP_ORIGIN: "https://app.bini59.dev",
+  AUTH_CLIENT_ID: "miniapp",
+  AUTH_APP_SECRET: "test-n2c-secret",
+  AUTH_OWNER_USER_IDS: "owner-1",
+})!;
+
+const OWNER_COOKIE = "sid=n2c-owner-sid";
+
+function createMockAuthFetch(): AuthFetch {
+  return async (_url, init) => {
+    const cookie = new Headers(init.headers).get("cookie");
+    if (cookie === OWNER_COOKIE) {
+      return new Response(
+        JSON.stringify({ userId: "owner-1", membership: { status: "active" } }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      );
+    }
+    return new Response(JSON.stringify({ error: "unauthorized" }), {
+      status: 401,
+      headers: { "Content-Type": "application/json" },
+    });
+  };
+}
 
 function makeTempDir(prefix = "miniapp-n2c-ads-test-"): string {
   return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
@@ -442,13 +469,20 @@ describe("n2c-ads config & unconfigured server boot", () => {
 
   it("boots /healthz 200 without credentials, returns unconfigured summary, and 503 on refresh", async () => {
     const dataDir = makeTempDir();
-    const srv = await startTestServer({ port: 0, dataDir });
+    const srv = await startTestServer({
+      port: 0,
+      dataDir,
+      auth: TEST_AUTH_CONFIG,
+      authFetch: createMockAuthFetch(),
+    });
     try {
       const health = await fetch(`${srv.baseUrl}/healthz`);
       assert.equal(health.status, 200);
       assert.deepEqual(await health.json(), { ok: true });
 
-      const sumRes = await fetch(`${srv.baseUrl}/api/apps/n2c-ads/summary`);
+      const sumRes = await fetch(`${srv.baseUrl}/api/apps/n2c-ads/summary`, {
+        headers: { Cookie: OWNER_COOKIE },
+      });
       assert.equal(sumRes.status, 200);
       assert.equal(sumRes.headers.get("cache-control"), "no-store");
       assert.equal(sumRes.headers.get("x-content-type-options"), "nosniff");
@@ -462,26 +496,33 @@ describe("n2c-ads config & unconfigured server boot", () => {
       assert.equal(summary.clarity.quota.limit, CLARITY_DAILY_LIMIT);
       assert.equal(summary.clarity.quota.count, 0);
 
-      const headRes = await fetch(`${srv.baseUrl}/api/apps/n2c-ads/summary`, { method: "HEAD" });
+      const headRes = await fetch(`${srv.baseUrl}/api/apps/n2c-ads/summary`, {
+        method: "HEAD",
+        headers: { Cookie: OWNER_COOKIE },
+      });
       assert.equal(headRes.status, 200);
       assert.equal(headRes.headers.get("cache-control"), "no-store");
       assert.equal(await headRes.text(), "");
 
       const badSummaryMethod = await fetch(`${srv.baseUrl}/api/apps/n2c-ads/summary`, {
         method: "POST",
+        headers: { Cookie: OWNER_COOKIE },
       });
       assert.equal(badSummaryMethod.status, 405);
       assert.equal(badSummaryMethod.headers.get("allow"), "GET, HEAD");
 
       const refreshRes = await fetch(`${srv.baseUrl}/api/apps/n2c-ads/refresh`, {
         method: "POST",
+        headers: { Cookie: OWNER_COOKIE },
       });
       assert.equal(refreshRes.status, 503);
       assert.equal(refreshRes.headers.get("cache-control"), "no-store");
       const refreshJson = (await refreshRes.json()) as { ok: boolean; error: string };
       assert.equal(refreshJson.ok, false);
 
-      const badRefreshMethod = await fetch(`${srv.baseUrl}/api/apps/n2c-ads/refresh`);
+      const badRefreshMethod = await fetch(`${srv.baseUrl}/api/apps/n2c-ads/refresh`, {
+        headers: { Cookie: OWNER_COOKIE },
+      });
       assert.equal(badRefreshMethod.status, 405);
       assert.equal(badRefreshMethod.headers.get("allow"), "POST");
     } finally {
@@ -973,16 +1014,24 @@ describe("n2c-ads HTTP API, Meta-only refresh, locks/cooldown, zero token leakag
       n2cAdsFetch: wrappedFetch,
       n2cAdsNow: () => nowMs,
       n2cAdsRefreshCooldownMs: 15_000,
+      auth: TEST_AUTH_CONFIG,
+      authFetch: createMockAuthFetch(),
     });
 
     try {
       // Trigger first refresh while holding it briefly in flight
       metaGate = () => {};
-      const p1 = fetch(`${srv.baseUrl}/api/apps/n2c-ads/refresh`, { method: "POST" });
+      const p1 = fetch(`${srv.baseUrl}/api/apps/n2c-ads/refresh`, {
+        method: "POST",
+        headers: { Cookie: OWNER_COOKIE },
+      });
       await new Promise((r) => setTimeout(r, 15));
 
       // Concurrent refresh while in-flight must return 429
-      const p2 = await fetch(`${srv.baseUrl}/api/apps/n2c-ads/refresh`, { method: "POST" });
+      const p2 = await fetch(`${srv.baseUrl}/api/apps/n2c-ads/refresh`, {
+        method: "POST",
+        headers: { Cookie: OWNER_COOKIE },
+      });
       assert.equal(p2.status, 429);
       const p2Json = (await p2.json()) as { ok: boolean; inFlight?: boolean };
       assert.equal(p2Json.ok, false);
@@ -997,7 +1046,10 @@ describe("n2c-ads HTTP API, Meta-only refresh, locks/cooldown, zero token leakag
 
       // Immediate second refresh within 15s cooldown -> 429 with Retry-After
       nowMs += 5_000;
-      const resCooldown = await fetch(`${srv.baseUrl}/api/apps/n2c-ads/refresh`, { method: "POST" });
+      const resCooldown = await fetch(`${srv.baseUrl}/api/apps/n2c-ads/refresh`, {
+        method: "POST",
+        headers: { Cookie: OWNER_COOKIE },
+      });
       assert.equal(resCooldown.status, 429);
       assert.equal(resCooldown.headers.get("retry-after"), "10");
       const cooldownBody = (await resCooldown.json()) as {
@@ -1011,12 +1063,17 @@ describe("n2c-ads HTTP API, Meta-only refresh, locks/cooldown, zero token leakag
 
       // Advance past cooldown -> succeeds again
       nowMs += 11_000;
-      const resAfter = await fetch(`${srv.baseUrl}/api/apps/n2c-ads/refresh`, { method: "POST" });
+      const resAfter = await fetch(`${srv.baseUrl}/api/apps/n2c-ads/refresh`, {
+        method: "POST",
+        headers: { Cookie: OWNER_COOKIE },
+      });
       assert.equal(resAfter.status, 200);
       assert.equal(clarityCalls, 0);
 
       // Summary reflects Meta data and zero token strings anywhere
-      const sumRes = await fetch(`${srv.baseUrl}/api/apps/n2c-ads/summary`);
+      const sumRes = await fetch(`${srv.baseUrl}/api/apps/n2c-ads/summary`, {
+        headers: { Cookie: OWNER_COOKIE },
+      });
       assert.equal(sumRes.status, 200);
       const sumText = await sumRes.text();
       assert.ok(!sumText.includes(metaSecret));
@@ -1091,13 +1148,17 @@ describe("n2c-ads HTTP API, Meta-only refresh, locks/cooldown, zero token leakag
       startN2cAdsScheduler: true,
       n2cAdsFetch: countingFetch,
       n2cAdsNow: () => nowMs,
+      auth: TEST_AUTH_CONFIG,
+      authFetch: createMockAuthFetch(),
     });
     try {
       await new Promise((r) => setTimeout(r, 80));
       assert.equal(metaCalls, 7);
       assert.equal(clarityCalls, 1);
 
-      const sumRes = await fetch(`${srvEnabled.baseUrl}/api/apps/n2c-ads/summary`);
+      const sumRes = await fetch(`${srvEnabled.baseUrl}/api/apps/n2c-ads/summary`, {
+        headers: { Cookie: OWNER_COOKIE },
+      });
       const summary = (await sumRes.json()) as N2cAdsSummaryResponse;
       assert.equal(summary.meta.snapshot?.totals.spend, 11500);
       assert.equal(summary.clarity.snapshot?.totals.totalSessionCount, 150);
@@ -1133,5 +1194,154 @@ describe("n2c-ads HTTP API, Meta-only refresh, locks/cooldown, zero token leakag
     assert.equal(formatKstClaritySlot(t), "2026-12-10T21");
     assert.equal(getNextTopOfHourMs(t), Date.parse("2026-12-10T15:00:00.000Z"));
     assert.equal(getNextClaritySlotMs(t), Date.parse("2026-12-10T15:00:00.000Z"));
+  });
+});
+
+describe("n2c-ads manifest, static UI, hub, GA4 opt-out & 321 SSO integration", () => {
+  it("fails closed with 503 when auth is unconfigured for /apps/n2c-ads/* and /api/apps/n2c-ads/*", async () => {
+    const dataDir = makeTempDir();
+    const srv = await startTestServer({ port: 0, dataDir, auth: null });
+    try {
+      for (const pagePath of ["/apps/n2c-ads", "/apps/n2c-ads/"]) {
+        const res = await fetch(`${srv.baseUrl}${pagePath}`, { redirect: "manual" });
+        assert.equal(res.status, 503);
+        const html = await res.text();
+        assert.ok(html.includes("auth_not_configured"));
+        assert.ok(!html.includes("notion2cal 광고·유입 대시보드"));
+      }
+
+      const sumRes = await fetch(`${srv.baseUrl}/api/apps/n2c-ads/summary`);
+      assert.equal(sumRes.status, 503);
+      assert.deepEqual(await sumRes.json(), { error: "auth_not_configured" });
+
+      const refRes = await fetch(`${srv.baseUrl}/api/apps/n2c-ads/refresh`, { method: "POST" });
+      assert.equal(refRes.status, 503);
+      assert.deepEqual(await refRes.json(), { error: "auth_not_configured" });
+    } finally {
+      await srv.close();
+      fs.rmSync(dataDir, { recursive: true, force: true });
+    }
+  });
+
+  it("enforces 321 SSO redirect/401 unauthenticated, serves UI when authenticated, opts out of GA4, and shows Private badge on /apps", async () => {
+    const dataDir = makeTempDir();
+    const srv = await startTestServer({
+      port: 0,
+      dataDir,
+      ga4MeasurementId: "G-06XB9470HC",
+      auth: TEST_AUTH_CONFIG,
+      authFetch: createMockAuthFetch(),
+    });
+
+    try {
+      // Unauthenticated requests -> 302 to 321 SSO login for pages, 401 JSON for APIs
+      const unauthNoSlash = await fetch(`${srv.baseUrl}/apps/n2c-ads`, { redirect: "manual" });
+      assert.equal(unauthNoSlash.status, 302);
+      assert.equal(
+        unauthNoSlash.headers.get("location"),
+        "https://auth.bini59.dev/login?client_id=miniapp&return_to=https%3A%2F%2Fapp.bini59.dev%2Fapps%2Fn2c-ads%2F",
+      );
+
+      const unauthSlash = await fetch(`${srv.baseUrl}/apps/n2c-ads/`, { redirect: "manual" });
+      assert.equal(unauthSlash.status, 302);
+      assert.equal(
+        unauthSlash.headers.get("location"),
+        "https://auth.bini59.dev/login?client_id=miniapp&return_to=https%3A%2F%2Fapp.bini59.dev%2Fapps%2Fn2c-ads%2F",
+      );
+
+      const unauthSum = await fetch(`${srv.baseUrl}/api/apps/n2c-ads/summary`);
+      assert.equal(unauthSum.status, 401);
+      assert.deepEqual(await unauthSum.json(), { error: "login_required" });
+
+      const unauthRef = await fetch(`${srv.baseUrl}/api/apps/n2c-ads/refresh`, { method: "POST" });
+      assert.equal(unauthRef.status, 401);
+      assert.deepEqual(await unauthRef.json(), { error: "login_required" });
+
+      // Authenticated /apps/n2c-ads -> 302 redirect to /apps/n2c-ads/
+      const authNoSlash = await fetch(`${srv.baseUrl}/apps/n2c-ads`, {
+        headers: { Cookie: OWNER_COOKIE },
+        redirect: "manual",
+      });
+      assert.equal(authNoSlash.status, 302);
+      assert.equal(authNoSlash.headers.get("location"), "/apps/n2c-ads/");
+
+      // Authenticated /apps/n2c-ads/ -> 200 HTML without GA4 injection
+      const authPage = await fetch(`${srv.baseUrl}/apps/n2c-ads/`, {
+        headers: { Cookie: OWNER_COOKIE },
+      });
+      assert.equal(authPage.status, 200);
+      assert.match(authPage.headers.get("content-type") ?? "", /text\/html/);
+      assert.equal(authPage.headers.get("cache-control"), "private, no-store");
+      const html = await authPage.text();
+      assert.ok(html.includes('href="/apps"'));
+      assert.ok(html.includes('href="./style.css"'));
+      assert.ok(html.includes('src="./app.js"'));
+      assert.ok(html.includes("Meta만 새로고침"));
+      assert.ok(!html.includes("G-06XB9470HC"), "GA4 ID must not be injected for n2c-ads");
+      assert.ok(!html.includes("googletagmanager.com"));
+      assert.ok(!html.includes("gtag("));
+      assert.ok(!/https?:\/\/[^\s"'<>]*cdn/i.test(html));
+
+      // Authenticated static CSS & JS
+      const cssRes = await fetch(`${srv.baseUrl}/apps/n2c-ads/style.css`, {
+        headers: { Cookie: OWNER_COOKIE },
+      });
+      assert.equal(cssRes.status, 200);
+      assert.match(cssRes.headers.get("content-type") ?? "", /text\/css/);
+      const css = await cssRes.text();
+      assert.ok(css.includes("prefers-color-scheme: dark"));
+
+      const jsRes = await fetch(`${srv.baseUrl}/apps/n2c-ads/app.js`, {
+        headers: { Cookie: OWNER_COOKIE },
+      });
+      assert.equal(jsRes.status, 200);
+      assert.match(jsRes.headers.get("content-type") ?? "", /text\/javascript/);
+      const js = await jsRes.text();
+      assert.ok(js.includes("app:n2c-ads:"));
+      assert.ok(js.includes("/api/apps/n2c-ads/summary"));
+      assert.ok(js.includes("/api/apps/n2c-ads/refresh"));
+      assert.ok(js.includes("audience_network"));
+      assert.ok(js.includes("test1_en"));
+
+      // GET /api/apps includes n2c-ads with visibility: "private" and analytics: false
+      const appsApiRes = await fetch(`${srv.baseUrl}/api/apps`);
+      assert.equal(appsApiRes.status, 200);
+      const appsBody = (await appsApiRes.json()) as {
+        apps: Array<{
+          name: string;
+          title: string;
+          icon: string;
+          visibility: string;
+          analytics?: boolean;
+        }>;
+      };
+      const n2cManifest = appsBody.apps.find((a) => a.name === "n2c-ads");
+      assert.ok(n2cManifest, "n2c-ads must be registered in /api/apps");
+      assert.equal(n2cManifest.title, "n2c 광고·유입 대시보드");
+      assert.equal(n2cManifest.icon, "📊");
+      assert.equal(n2cManifest.visibility, "private");
+      assert.equal(n2cManifest.analytics, false);
+
+      // /apps hub HTML displays n2c-ads card with Private badge
+      const hubUnauth = await fetch(`${srv.baseUrl}/apps`);
+      assert.equal(hubUnauth.status, 200);
+      const hubUnauthHtml = await hubUnauth.text();
+      assert.ok(hubUnauthHtml.includes('href="/apps/n2c-ads/"'));
+      assert.ok(hubUnauthHtml.includes("n2c 광고·유입 대시보드"));
+      assert.ok(hubUnauthHtml.includes("🔒 Private"));
+      assert.ok(hubUnauthHtml.includes("로그인 필요"));
+
+      const hubAuth = await fetch(`${srv.baseUrl}/apps`, {
+        headers: { Cookie: OWNER_COOKIE },
+      });
+      assert.equal(hubAuth.status, 200);
+      const hubAuthHtml = await hubAuth.text();
+      assert.ok(hubAuthHtml.includes('href="/apps/n2c-ads/"'));
+      assert.ok(hubAuthHtml.includes("🔓 Private"));
+      assert.ok(!hubAuthHtml.includes("로그인 필요"));
+    } finally {
+      await srv.close();
+      fs.rmSync(dataDir, { recursive: true, force: true });
+    }
   });
 });

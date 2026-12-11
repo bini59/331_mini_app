@@ -1,0 +1,8 @@
+{
+  "name": "n2c-ads",
+  "title": "n2c 광고·유입 대시보드",
+  "description": "notion2cal(n2c.bini59.dev) Meta 광고 성과 및 MS Clarity 유입 분석 대시보드",
+  "icon": "📊",
+  "visibility": "private",
+  "analytics": false
+}
