@@ -1,0 +1,70 @@
+<!doctype html>
+<html lang="ko">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>체스윷놀이</title>
+    <meta name="description" content="체스말의 능력으로 겨루는 윷놀이. 컴퓨터, 한 기기 2인, p2p 온라인 대전." />
+    <link rel="stylesheet" href="./style.css" />
+  </head>
+  <body>
+    <header>
+      <a href="/apps">← 모든 앱</a>
+      <h1>체스윷놀이</h1>
+      <button id="open-rules" type="button">규칙</button>
+    </header>
+
+    <main id="menu">
+      <p class="lead">말 다섯 개를 먼저 내보내면 이깁니다.</p>
+      <div class="modes">
+        <button type="button" data-mode="ai">컴퓨터와 대전</button>
+        <button type="button" data-mode="local">한 기기에서 둘이</button>
+        <button type="button" data-mode="host">친구 초대 (온라인)</button>
+      </div>
+      <p id="menu-note" role="status"></p>
+      <div id="invite" hidden>
+        <label for="invite-url">이 링크를 친구에게 보내고 이 화면을 열어 두세요.</label>
+        <div class="row">
+          <input id="invite-url" readonly />
+          <button id="copy" type="button">복사</button>
+        </div>
+      </div>
+      <button id="cancel" type="button" class="quiet" hidden>취소</button>
+    </main>
+
+    <main id="game" hidden>
+      <section class="tray" id="tray-1" aria-label="위쪽 편"></section>
+      <svg id="board" viewBox="-9 -9 98 98" role="img" aria-label="ㄷ자 말판"></svg>
+      <section class="tray" id="tray-0" aria-label="아래쪽 편"></section>
+      <section class="panel">
+        <div class="status">
+          <svg id="die" viewBox="-50 -50 100 100" aria-hidden="true">
+            <polygon points="0,-46 40,-23 40,23 0,46 -40,23 -40,-23" />
+            <path d="M0-46L-26 16H26ZM-40-23L-26 16 0 46 26 16 40-23M-40 23L-26 16M40 23L26 16" />
+            <text id="die-value" y="9"></text>
+          </svg>
+          <p id="turn" role="status"></p>
+        </div>
+        <div id="actions"></div>
+        <ol id="log" aria-label="진행 기록"></ol>
+        <button id="quit" type="button" class="quiet">나가기</button>
+      </section>
+    </main>
+
+    <dialog id="rules">
+      <h2>규칙</h2>
+      <p>왼쪽 아래에서 출발해 ㄷ자 길을 돌아 오른쪽 아래로 나갑니다. 왼쪽 위 모서리에 정확히 멈추면 다음에 대각선 지름길로 갈 수 있습니다.</p>
+      <p>주사위는 정이십면체이고 -3부터 3까지 나옵니다. 음수면 뒤로 가고, 0이면 쉽니다.</p>
+      <dl>
+        <dt>킹 1개</dt><dd>나갈 때 남은 말 하나를 데리고 나갑니다. 잡히면 한 턴 쉽니다.</dd>
+        <dt>룩 1개</dt><dd>주사위 값에 1을 더합니다.</dd>
+        <dt>나이트 1개</dt><dd>주사위를 굴리는 대신 옆칸에 숨습니다. 다시 움직일 때까지 잡히지 않습니다.</dd>
+        <dt>폰 2개</dt><dd>능력이 없습니다.</dd>
+      </dl>
+      <p>내 말이 있는 칸에 들어가면 업습니다. 업은 말은 함께 움직이고, 먼저 있던 맨 앞 말의 능력만 씁니다.</p>
+      <form method="dialog"><button>닫기</button></form>
+    </dialog>
+
+    <script type="module" src="./app.js"></script>
+  </body>
+</html>
