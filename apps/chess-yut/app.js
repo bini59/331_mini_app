@@ -334,5 +334,9 @@ $("copy").addEventListener("click", async () => {
   }
 });
 
-const invited = location.hash.match(/^#join=([\w-]+)$/);
-if (invited) joinGame(invited[1]);
+function joinFromHash() {
+  const invited = location.hash.match(/^#join=([\w-]+)$/);
+  if (invited && !mode && !link) joinGame(invited[1]);
+}
+addEventListener("hashchange", joinFromHash); // 이미 열린 탭에 초대 링크를 붙여 넣은 경우
+joinFromHash();

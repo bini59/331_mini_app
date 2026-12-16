@@ -80,6 +80,17 @@ describe("chess-yut", () => {
     assert.equal(done.turn, 1);
   });
 
+  it("keeps the earlier piece in front after a king takes one out of the stack", () => {
+    const s = setup(
+      { "0-0": { i: 21 }, "0-3": { i: 5, ord: 0 }, "0-4": { i: 5, ord: 1 }, "0-1": { i: 4 } },
+      { phase: "move", roll: 1 },
+    );
+    const brought = apply(move(s, "0-0"), { kind: "bring", id: "0-3" });
+    const joined = move({ ...brought, turn: 0, phase: "move", roll: 1 }, "0-1");
+    const next = legalActions({ ...joined, turn: 0, phase: "move", roll: 1 }).filter((a: any) => ["0-1", "0-4"].includes(a.id));
+    assert.deepEqual(next.map((a: any) => [a.id, a.steps]), [["0-4", 2]]);
+  });
+
   it("rejects illegal actions", () => {
     assert.throws(() => apply(createGame(0), { kind: "move", id: "0-1", route: "outer" }));
     assert.throws(() => apply(createGame(0), { kind: "bring", id: "1-0" }));

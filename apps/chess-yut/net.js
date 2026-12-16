@@ -36,8 +36,8 @@ async function openRoom(secret) {
       const data = await crypto.subtle.decrypt({ name: "AES-GCM", iv: unb64(value.iv) }, key, unb64(value.data));
       return JSON.parse(new TextDecoder().decode(data));
     },
-    clear() {
-      for (const slot of ["offer", "answer"]) fetch(url(slot), { method: "DELETE", keepalive: true }).catch(() => {});
+    clear(slots = ["offer", "answer"]) {
+      for (const slot of slots) fetch(url(slot), { method: "DELETE", keepalive: true }).catch(() => {});
     },
   };
 }
@@ -96,22 +96,28 @@ export function host(secret, handlers) {
     room = await openRoom(secret);
     await pc.setLocalDescription(await pc.createOffer());
     const offer = await gathered(pc);
-    if (!stopped) await room.put("offer", offer);
+    if (stopped) return;
+    await room.put("offer", offer);
+    if (stopped) room.clear(); // 저장 중에 취소하면 먼저 보낸 삭제가 헛돌 수 있다.
   })();
 
-  ready.then(async () => {
+  const fail = () => {
+    if (stopped) return;
+    room.clear();
+    closePeer();
+    handlers.onClose();
+  };
+  const waitAnswer = async () => {
     const until = Date.now() + WAIT_MS;
     while (!stopped && Date.now() < until) {
       const answer = await room.get("answer").catch(() => null);
       if (answer && !stopped) return pc.setRemoteDescription(answer);
       await sleep(1500);
     }
-    if (!stopped) {
-      room.clear();
-      closePeer();
-      handlers.onClose();
-    }
-  }).catch(() => {});
+    fail();
+  };
+  // ready 실패는 호출한 쪽에서 처리한다.
+  ready.then(() => waitAnswer().catch(fail), () => {});
 
   return {
     ready,
@@ -128,27 +134,43 @@ export function host(secret, handlers) {
 export function join(secret, handlers) {
   const pc = newPeer();
   let channel;
+  let stopped = false;
+  let room;
+  let posted = false;
   let closePeer = () => pc.close();
+  const leave = () => posted && room.clear(["answer"]);
+  addEventListener("pagehide", leave);
   pc.ondatachannel = (e) => {
     channel = e.channel;
     closePeer = wire(pc, channel, handlers);
   };
-  const ready = (async () => {
-    const room = await openRoom(secret);
+  const connect = async () => {
+    room = await openRoom(secret);
     const offer = await room.get("offer");
     if (!offer) throw new Error("방을 찾을 수 없습니다. 이미 시작했거나 닫힌 방입니다.");
     await pc.setRemoteDescription(offer);
     await pc.setLocalDescription(await pc.createAnswer());
-    await room.put("answer", await gathered(pc));
-    for (let k = 0; k < 40 && channel?.readyState !== "open"; k++) await sleep(500);
-    if (channel?.readyState !== "open") {
-      pc.close();
+    const answer = await gathered(pc);
+    if (stopped) return;
+    posted = true;
+    await room.put("answer", answer);
+    for (let k = 0; k < 40 && !stopped && channel?.readyState !== "open"; k++) await sleep(500);
+    if (!stopped && channel?.readyState !== "open") {
+      closePeer();
       throw new Error("상대와 직접 연결하지 못했습니다. 다른 네트워크(예: 같은 와이파이)에서 다시 시도해 주세요.");
     }
-  })();
+  };
+  // 방장이 먼저 나갔거나 늦게 저장됐어도 내가 쓴 응답은 직접 지운다.
+  const ready = connect().finally(() => {
+    removeEventListener("pagehide", leave);
+    leave();
+  });
   return {
     ready,
     send: (msg) => channel?.readyState === "open" && channel.send(JSON.stringify(msg)),
-    close: () => closePeer(),
+    close() {
+      stopped = true;
+      closePeer();
+    },
   };
 }

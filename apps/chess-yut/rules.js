@@ -166,7 +166,9 @@ export function apply(prev, action, random = Math.random) {
   const spot = friends[0]
     ? { route: friends[0].route, i: friends[0].i }
     : { route: index <= CORNER ? "outer" : legal.route, i: index };
-  group.forEach((p, k) => Object.assign(p, { at: "board", hidden: false, ord: friends.length + k, ...spot }));
+  // 킹이 묶음 중간의 말을 데려가면 ord가 비므로, 개수가 아니라 마지막 ord 뒤에 잇는다.
+  const ord = friends.length ? friends.at(-1).ord + 1 : 0;
+  group.forEach((p, k) => Object.assign(p, { at: "board", hidden: false, ord: ord + k, ...spot }));
   say(s, `${label} ${Math.abs(legal.steps)}칸 ${legal.steps > 0 ? "전진" : "후퇴"}.`);
   if (friends.length) say(s, `${TYPES[friends[0].type]} 뒤에 업었습니다.`);
   if (enemies.length) {
