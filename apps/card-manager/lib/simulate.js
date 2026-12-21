@@ -176,10 +176,14 @@ function greedyPlan(list, cards, eligible) {
  * 1) 수동 지정(가맹점 > 카테고리) 2) 자격 있는 카드 중 혜택(남은 월 한도 안) 큰 카드 우선
  * 3) 실적 미달 카드는 손실 대비 실적이 큰 지출부터 옮겨 실적을 채운다. 단, 채울 수 있고, 다음 달 얻는 혜택
  *    (같은 지출 패턴 가정)이 이번 달 손실보다 클 때만, 이미 채운 카드를 미달로 만들지 않게, 기간 마지막 달은 제외.
- * 환불만 있는 가맹점은 직전에 쓰던 카드로. 전월 데이터가 없는 첫 달은 자격이 있다고 본다.
+ * 환불만 있는 가맹점은 직전에 쓰던 카드로. 전월 데이터가 없는 첫 달은 같은 달 실적으로 자격을 본다(evaluate와 같은 가정).
+ * 월 목록·전월 데이터 기준은 evaluate와 같다: from..to 연속 월(거래 없는 달은 실적 0)에 hasPrevData면 직전 월을 앞에 둔다.
+ * @param {{ pool: object[], from: string, to: string, hasPrevData: boolean }} input spendPool 결과
  * @returns {Map<string, string>} 거래 id → cardId
  */
-export function allocate(pool, cards, pins = {}) {
+export function allocate(input, cards, pins = {}, settings = null) {
+  const { pool, from, to, hasPrevData } = input;
+  const actual = settings ? actualTxIds(pool, settings) : new Map();
   const out = new Map();
   if (!cards.length) return out;
   const ids = new Set(cards.map((c) => c.id));
@@ -189,16 +193,25 @@ export function allocate(pool, cards, pins = {}) {
     if (!byMonth.has(m)) byMonth.set(m, []);
     byMonth.get(m).push(tx);
   }
-  const months = [...byMonth.keys()].sort();
+  const months = monthRange(from, to);
+  const span = hasPrevData ? [addMonths(from, -1), ...months] : months;
   const lastCard = new Map(); // 가맹점 → 최근 배분 카드
   let prevPerf = null; // 앞 달 카드별 실적
-  for (const month of months) {
-    const list = monthGroups(byMonth.get(month), cards, pins, ids);
-    const hasPrev = prevPerf && byMonth.has(prevMonth(month));
+  for (const month of span) {
+    const list = monthGroups(byMonth.get(month) ?? [], cards, pins, ids);
     // 실적 기준을 모르는 카드는 배분에서는 자격 있다고 본다(결과는 미반영으로 표시)
-    const eligible = new Map(cards.map((c) => [c.id, !hasPrev || !isNum(c.target) || prevPerf.get(c.id) >= c.target]));
+    const eligible = new Map(cards.map((c) => [c.id, !prevPerf || !isNum(c.target) || prevPerf.get(c.id) >= c.target]));
     let plan = greedyPlan(list, cards, eligible);
-    const isLast = month === months.at(-1);
+    // 전월 데이터가 없는 달은 evaluate처럼 같은 달 실적으로 자격을 본다: 이 배분으로 미달인 카드는 자격 없음으로 다시 배분
+    // (자격을 끄면 그 카드 실적은 더 줄기만 하므로 카드 수 이내에 수렴)
+    while (!prevPerf) {
+      const perf = sumBy(plan, cards, "perf");
+      const off = cards.filter((c) => eligible.get(c.id) && isNum(c.target) && perf.get(c.id) < c.target);
+      if (!off.length) break;
+      for (const c of off) eligible.set(c.id, false);
+      plan = greedyPlan(list, cards, eligible);
+    }
+    const isLast = month === to;
     const fillers = cards.filter((c) => isNum(c.target) && c.target > 0 && maxRate(c) > 0).sort((a, b) => maxRate(b) - maxRate(a));
     for (const c of isLast ? [] : fillers) {
       const perf = sumBy(plan, cards, "perf");
@@ -235,9 +248,31 @@ export function allocate(pool, cards, pins = {}) {
       for (const tx of g.txs) out.set(tx.id, id);
     }
     prevPerf = sumBy(plan, cards, "perf");
+    // evaluate와 같이: 배분이 실제 결제와 같으면 명세서 실적을 쓴다
+    for (const c of cards) {
+      const stmt = settings?.statements?.[`${c.id}|${month}`];
+      if (!isNum(stmt?.performance)) continue;
+      const mine = new Set([...plan].filter(([, id]) => id === c.id).flatMap(([g]) => g.txs.map((t) => t.id)));
+      if (sameIds(mine, actual.get(`${c.id}|${month}`))) prevPerf.set(c.id, stmt.performance);
+    }
   }
   return out;
 }
+
+/** 카드|월 → 실제 귀속 거래 id 집합(등록 카드만) */
+function actualTxIds(pool, settings) {
+  const realIds = new Set(settings.cards.map((c) => c.id));
+  const out = new Map();
+  for (const tx of pool) {
+    const r = resolveCard(tx, settings);
+    if (!realIds.has(r)) continue;
+    const k = `${r}|${monthOf(tx)}`;
+    if (!out.has(k)) out.set(k, new Set());
+    out.get(k).add(tx.id);
+  }
+  return out;
+}
+const sameIds = (a, b = new Set()) => a.size === b.size && [...a].every((id) => b.has(id));
 
 /** 현재 결제 방식: 실제 귀속(model.resolveCard) 그대로. 등록 카드가 아닌 거래는 배분 없음. */
 export function currentAllocation(pool, settings) {
@@ -268,22 +303,13 @@ export function evaluate(input, allocation, cards, settings) {
   // 카드×월 배분 거래, 실제 귀속 거래
   const key = (id, m) => `${id}|${m}`;
   const assigned = new Map();
-  const actual = new Map();
   for (const tx of pool) {
     const m = monthOf(tx);
     const a = allocation.get(tx.id);
     if (a) (assigned.get(key(a, m)) ?? assigned.set(key(a, m), []).get(key(a, m))).push(tx);
-    const r = resolveCard(tx, settings);
-    if (realIds.has(r)) (actual.get(key(r, m)) ?? actual.set(key(r, m), []).get(key(r, m))).push(tx);
   }
-  const sameAsActual = (id, m) => {
-    if (!realIds.has(id)) return false;
-    const a = assigned.get(key(id, m)) ?? [];
-    const b = actual.get(key(id, m)) ?? [];
-    if (a.length !== b.length) return false;
-    const ids = new Set(b.map((t) => t.id));
-    return a.every((t) => ids.has(t.id));
-  };
+  const actual = actualTxIds(pool, settings);
+  const sameAsActual = (id, m) => realIds.has(id) && sameIds(new Set((assigned.get(key(id, m)) ?? []).map((t) => t.id)), actual.get(key(id, m)));
 
   let allocated = 0;
   const cardResults = cards.map((card) => {
@@ -411,7 +437,7 @@ export function simulate(txs, settings, opts, scenarios = []) {
   const current = { allocation: curAlloc, result: evaluate(input, curAlloc, currentCards(settings, curAlloc), settings) };
   const out = scenarios.map((scenario) => {
     const cards = scenarioCards(settings, scenario);
-    const allocation = allocate(input.pool, cards, scenario.pins);
+    const allocation = allocate(input, cards, scenario.pins, settings);
     const result = evaluate(input, allocation, cards, settings);
     return { scenario, cards, allocation, result, diff: result.net - current.result.net };
   });

@@ -635,15 +635,15 @@ describe("card-manager", () => {
       const inMonth = (alloc: Map<string, string>, m: string) =>
         Object.fromEntries(list.filter((t: any) => t.date.startsWith(m)).map((t: any) => [t.content, alloc.get(t.id)]));
       // B 목표 없음 → 한도까지 A, 나머지 B
-      assert.deepEqual(inMonth(sim.allocate(input.pool, [a, { ...b, target: null }]), "2031-02"), { 가상카페: "B", 가상몰: "A" });
+      assert.deepEqual(inMonth(sim.allocate(input, [a, { ...b, target: null }]), "2031-02"), { 가상카페: "B", 가상몰: "A" });
       // B 실적 50000 미달(몰 40000) → 2월에 카페를 옮겨 채운다(손실 1000 < 다음 달 이득 2000). 마지막 달(3월)은 채우지 않는다.
-      const filled = sim.allocate(input.pool, [a, b]);
+      const filled = sim.allocate(input, [a, b]);
       assert.deepEqual(inMonth(filled, "2031-02"), { 가상카페: "B", 가상몰: "B" });
       assert.deepEqual(inMonth(filled, "2031-03"), { 가상카페: "A", 가상몰: "B" });
       // 채울 수 없으면(목표 100만) 옮기지 않는다. 1월 실적 미달로 2월엔 B 혜택 자격이 없어 몰은 A, 한도 넘친 카페만 B
-      assert.deepEqual(inMonth(sim.allocate(input.pool, [a, { ...b, target: 1_000_000 }]), "2031-02"), { 가상카페: "B", 가상몰: "A" });
+      assert.deepEqual(inMonth(sim.allocate(input, [a, { ...b, target: 1_000_000 }]), "2031-02"), { 가상카페: "B", 가상몰: "A" });
       // 수동 지정: 가맹점 > 카테고리
-      const pinned = sim.allocate(input.pool, [a, b], { categories: { 식비: "B", 쇼핑: "B" }, merchants: [{ id: "p", match: "가상몰", cardId: "A" }] });
+      const pinned = sim.allocate(input, [a, b], { categories: { 식비: "B", 쇼핑: "B" }, merchants: [{ id: "p", match: "가상몰", cardId: "A" }] });
       assert.deepEqual(inMonth(pinned, "2031-02"), { 가상카페: "B", 가상몰: "A" });
     });
 
@@ -677,6 +677,53 @@ describe("card-manager", () => {
       assert.ok(ab >= onlyB, `${ab} >= ${onlyB}`);
     });
 
+    describe("allocate and evaluate agree on month span and previous-month data", () => {
+      // A: 10%, 실적 100000 / B: 1%, 실적 없음
+      const a = fullCard({ target: 100000 });
+      const b = fullCard({ id: "B", name: "카드B", match: ["테스트카드B"], target: 0, rates: [{ id: "r", kind: "all", match: "", discount: 1, points: 0 }] });
+      const runAB = (rows: Cell[][], opts: { from: string; to: string }) => {
+        const list = build(rows);
+        const out = sim.simulate(list, setup(a, [b]), opts, [{ id: "ab", name: "AB", cardIds: ["A", "B"], pins: { categories: {}, merchants: [] } }]);
+        const sc = out.scenarios[0];
+        const cardIn = (m: string) => [...new Set(list.filter((t: any) => t.date.startsWith(m)).map((t: any) => sc.allocation.get(t.id)))];
+        return { out, sc, cardIn };
+      };
+
+      it("treats a spend-free month inside the period as 0 performance", () => {
+        const { sc, cardIn } = runAB([row("2031-01-05", "가상마트", -200000), row("2031-03-05", "가상마트", -50000)], { from: "2031-01", to: "2031-03" });
+        assert.deepEqual(cardIn("2031-01"), ["A"]);
+        // 2월 실적 0 → 3월 A는 자격 없음 → B로 보낸다(예전에는 2월을 건너뛰어 A로 보내고 혜택 0)
+        assert.deepEqual(cardIn("2031-03"), ["B"]);
+        const mar = cardOf(sc.result, "A").months.find((m: any) => m.month === "2031-03");
+        assert.equal(mar.prevPerf, 0);
+        assert.equal(mar.eligible, false);
+        assert.equal(sc.result.benefit, 20000 + 500);
+      });
+
+      it("ignores a partial previous month when the import does not cover it (hasPrevData false)", () => {
+        // 가져온 기간이 1/15부터라 1월 실적은 모른다 → 2월은 같은 달 실적(50000 < 100000)으로 판단
+        const rows = [row("2031-01-15", "가상백화점", -200000), row("2031-02-05", "가상마트", -50000), row("2031-03-05", "가상마트", -50000)];
+        const { out, sc, cardIn } = runAB(rows, { from: "2031-02", to: "2031-03" });
+        assert.equal(out.input.hasPrevData, false);
+        assert.deepEqual(cardIn("2031-02"), ["B"]);
+        assert.deepEqual(cardIn("2031-03"), ["B"]);
+        assert.equal(cardOf(sc.result, "A").months[0].prevAssumed, true);
+        assert.equal(sc.result.benefit, 1000);
+      });
+
+      it("counts the previous month as 0 when it is covered but has no pooled spend (hasPrevData true)", () => {
+        // 1월은 외화 지출뿐 → 가져온 기간은 1월을 덮지만 실적 0
+        const usd: Cell[] = ["2031-01-01", "10:00", "지출", "쇼핑", "", "가상해외몰", -200000, "USD", "테스트카드A", ""];
+        const { out, sc, cardIn } = runAB([usd, row("2031-02-05", "가상마트", -50000), row("2031-03-05", "가상마트", -50000)], { from: "2031-02", to: "2031-03" });
+        assert.equal(out.input.hasPrevData, true);
+        assert.deepEqual(cardIn("2031-02"), ["B"]);
+        const feb = cardOf(sc.result, "A").months[0];
+        assert.equal(feb.prevAssumed, false);
+        assert.equal(feb.prevPerf, 0);
+        assert.equal(sc.result.benefit, 1000);
+      });
+    });
+
     it("keeps refunds on the card that got the purchase", () => {
       const rows = [
         row("2031-01-01", "가상몰", -100000),
@@ -685,7 +732,7 @@ describe("card-manager", () => {
       const a = fullCard({ target: 0 });
       const b = fullCard({ id: "B", name: "카드B", match: ["테스트카드B"], target: 0, rates: [{ id: "r", kind: "category", match: "쇼핑", discount: 20, points: 0 }] });
       const list = build(rows);
-      const alloc = sim.allocate(sim.spendPool(list, setup(a, [b]), feb).pool, [a, b]);
+      const alloc = sim.allocate(sim.spendPool(list, setup(a, [b]), feb), [a, b]);
       assert.deepEqual([...alloc.values()], ["B", "B"]);
     });
 
