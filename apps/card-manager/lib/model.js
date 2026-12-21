@@ -215,6 +215,8 @@ export function defaultSettings() {
       { id: "r-cardbill-content", field: "content", op: "contains", value: "카드대금" },
     ],
     statements: {}, // `${cardId}|${YYYY-MM}` → { performance?, benefit? }
+    simCards: [], // 시뮬레이션 전용 가상 카드(카드 귀속에는 쓰지 않음)
+    scenarios: [], // { id, name, cardIds, pins: { categories: {대분류: cardId}, merchants: [{ id, match, cardId }] } }
   };
 }
 
@@ -230,6 +232,7 @@ export function newCard(name = "새 카드") {
     excludesNone: false, // "제외 항목 없음"을 사용자가 확인함
     rates: [], // { id, kind: "all"|"category"|"merchant", match, discount, points } (%)
     monthlyLimit: null,
+    limitNone: false, // "월 한도 없음"을 사용자가 확인함
   };
 }
 
@@ -238,9 +241,23 @@ export function normalizeSettings(raw) {
   const base = defaultSettings();
   if (!raw || typeof raw !== "object") return base;
   const s = { ...base, ...raw };
-  s.cards = Array.isArray(raw.cards) ? raw.cards.map((c) => ({ ...newCard(), ...c, excludes: { ...newCard().excludes, ...c.excludes } })) : [];
+  const cards = (list) => (Array.isArray(list) ? list.filter((c) => c && typeof c === "object").map((c) => ({ ...newCard(), ...c, excludes: { ...newCard().excludes, ...c.excludes } })) : []);
+  s.cards = cards(raw.cards);
+  s.simCards = cards(raw.simCards).map((c) => ({ ...c, virtual: true, match: [] }));
   for (const k of ["methodMap", "txLinks", "statements"]) s[k] = raw[k] && typeof raw[k] === "object" ? raw[k] : {};
   for (const k of ["merchantRules", "easyPay", "excludeRules"]) s[k] = Array.isArray(raw[k]) ? raw[k] : base[k];
+  s.scenarios = Array.isArray(raw.scenarios)
+    ? raw.scenarios.filter((sc) => sc && typeof sc === "object").map((sc) => ({
+        id: newId("s"),
+        name: "조합",
+        ...sc,
+        cardIds: Array.isArray(sc.cardIds) ? sc.cardIds : [],
+        pins: {
+          categories: sc.pins?.categories && typeof sc.pins.categories === "object" ? sc.pins.categories : {},
+          merchants: Array.isArray(sc.pins?.merchants) ? sc.pins.merchants : [],
+        },
+      }))
+    : [];
   return s;
 }
 

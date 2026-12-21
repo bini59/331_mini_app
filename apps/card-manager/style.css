@@ -76,7 +76,7 @@ main,
   top: 0;
   z-index: 2;
   display: grid;
-  grid-template-columns: repeat(4, 1fr);
+  grid-template-columns: repeat(5, 1fr);
   gap: 4px;
   padding-top: 10px;
   padding-bottom: 8px;
@@ -511,4 +511,59 @@ details.cardedit > summary {
   text-align: center;
   color: var(--muted);
   padding: 24px 0;
+}
+
+/* 조합 비교 */
+.scroll {
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+}
+table.cmp,
+table.months {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.85rem;
+}
+table.cmp th,
+table.cmp td,
+table.months th,
+table.months td {
+  padding: 6px 4px;
+  border-bottom: 1px solid var(--line);
+  text-align: left;
+  vertical-align: top;
+}
+table.cmp th,
+table.months th {
+  color: var(--muted);
+  font-weight: 500;
+  white-space: nowrap;
+}
+table.months td:first-child {
+  white-space: nowrap;
+}
+td.num {
+  text-align: right;
+  white-space: nowrap;
+}
+table.cmp td.num {
+  font-variant-numeric: tabular-nums;
+}
+td.pos {
+  color: var(--good);
+}
+td.neg {
+  color: var(--bad);
+}
+table.cmp tr.sel {
+  background: var(--accent-soft);
+}
+table.cmp td .badge {
+  margin-top: 2px;
+}
+label.field.inline {
+  display: grid;
+  grid-template-columns: 1fr 1.2fr;
+  align-items: center;
+  gap: 6px;
 }
