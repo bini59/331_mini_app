@@ -22,6 +22,7 @@ import {
   summarizeMonth,
 } from "./lib/model.js";
 import { isPersistOn, loadState, saveState, wipeAll } from "./lib/store.js";
+import { BASELINE, allocationSummary, candidateCards, defaultPeriod, defaultScenarioCardIds, simulate } from "./lib/simulate.js";
 
 const state = {
   tab: "import",
@@ -36,7 +37,12 @@ const state = {
   open: new Set(), // 펼친 카드 설정
   merchantsAll: false,
   error: "",
+  sim: newSimState(),
 };
+
+function newSimState() {
+  return { from: null, to: null, includeUnassigned: false, sel: BASELINE, open: new Set() };
+}
 
 // ───────── 유틸 ─────────
 
@@ -643,6 +649,363 @@ function renderTx(t) {
   );
 }
 
+// ───────── 시뮬레이션 ─────────
+
+const signed = (n) => `${n > 0 ? "+" : n < 0 ? "−" : ""}${won(Math.abs(n))}`;
+const simCardLabel = (c) => `${c.name}${c.virtual ? " (가상)" : c.status !== "보유" ? ` (${c.status})` : ""}`;
+
+function renderSim() {
+  const all = txList();
+  if (!all.length) return emptyState();
+  const s = state.settings;
+  const sim = state.sim;
+  const months = monthsOf(all);
+  const def = defaultPeriod(all);
+  if (!sim.from || !months.includes(sim.from)) sim.from = def.from;
+  if (!sim.to || !months.includes(sim.to)) sim.to = def.to;
+  if (sim.from > sim.to) [sim.from, sim.to] = [sim.to, sim.from];
+  const out = simulate(all, s, { from: sim.from, to: sim.to, includeUnassigned: sim.includeUnassigned }, s.scenarios);
+  const { input, current } = out;
+  if (sim.sel !== BASELINE && !out.scenarios.some((x) => x.scenario.id === sim.sel)) sim.sel = BASELINE;
+  const n = current.result.months.length;
+
+  const periodSel = (value, key) =>
+    h(
+      "select",
+      { value, "aria-label": key === "from" ? "시작 월" : "끝 월", onchange: (e) => ((sim[key] = e.target.value), render()) },
+      months.map((m) => h("option", { value: m }, monthLabel(m))),
+    );
+  const sections = [];
+  sections.push(
+    h(
+      "section",
+      {},
+      h("h2", {}, "카드 조합 시뮬레이션"),
+      h(
+        "p",
+        { class: "muted" },
+        "같은 지출(환불 반영, 수입·이체·카드대금 제외)을 다른 카드 조합으로 결제했다면 받았을 혜택에서 연회비(연 1회)를 뺀 순혜택을 비교해요. 매달 전월 실적 충족 여부와 월 한도를 반영해요.",
+      ),
+      h("div", { class: "grid2" }, field("시작", periodSel(sim.from, "from")), field("끝", periodSel(sim.to, "to"))),
+      h("p", { class: "muted" }, `${n}개월 · 연회비 ${current.result.feeCount}회 차감 · 대상 지출 ${won(current.result.spend)}`),
+      h(
+        "label",
+        { class: "check" },
+        h("input", { type: "checkbox", checked: sim.includeUnassigned, onchange: (e) => ((sim.includeUnassigned = e.target.checked), render()) }),
+        "간편결제 미지정 거래 포함",
+      ),
+      input.unassigned.count
+        ? h(
+            "p",
+            { class: input.unassigned.included ? "muted" : "warn" },
+            `원카드를 모르는 간편결제 등 미지정 ${nf.format(input.unassigned.count)}건 · ${won(input.unassigned.amount)}`,
+            input.unassigned.included ? "을 조합 배분에 포함했어요 (현재 결제 방식에서는 어느 카드 혜택에도 들어가지 않아요)." : "은 기본으로 빠졌어요.",
+          )
+        : null,
+      current.result.offCard
+        ? h("p", { class: "muted" }, `현재 결제 방식에서 등록 카드가 아닌 결제수단 지출 ${won(current.result.offCard)}은 혜택 없이 계산해요.`)
+        : null,
+    ),
+  );
+
+  // 비교표
+  const rows = [
+    { id: BASELINE, name: "현재 결제 방식", result: current.result, diff: null },
+    ...out.scenarios.map((x) => ({ id: x.scenario.id, name: x.scenario.name, result: x.result, diff: x.diff, empty: !x.cards.length })),
+  ];
+  sections.push(
+    h(
+      "section",
+      {},
+      h("h2", {}, "조합 비교"),
+      h(
+        "div",
+        { class: "scroll" },
+        h(
+          "table",
+          { class: "cmp" },
+          h("thead", {}, h("tr", {}, h("th", {}, "조합"), h("th", {}, "혜택"), h("th", {}, "연회비"), h("th", {}, "순혜택"), h("th", {}, "현재 대비"))),
+          h(
+            "tbody",
+            {},
+            rows.map((r) =>
+              h(
+                "tr",
+                { class: r.id === sim.sel ? "sel" : "" },
+                h(
+                  "td",
+                  {},
+                  h("button", { type: "button", class: "link", onclick: () => ((sim.sel = r.id), render()) }, r.name),
+                  r.empty ? h("div", {}, badge("카드 없음", "warn")) : null,
+                  r.result.partial ? h("div", {}, badge(`조건 미입력 — 결과에 미반영: ${r.result.ignored.map((x) => x.name).join(", ")}`, "warn")) : null,
+                  r.result.cards.some((c) => c.complete && c.estimated) ? badge("추정", "est") : null,
+                ),
+                h("td", { class: "num" }, won(r.result.benefit)),
+                h("td", { class: "num" }, won(r.result.fee)),
+                h("td", { class: `num ${r.result.net < 0 ? "neg" : ""}` }, won(r.result.net)),
+                h("td", { class: `num ${r.diff > 0 ? "pos" : r.diff < 0 ? "neg" : ""}` }, r.diff == null ? "기준" : signed(r.diff)),
+              ),
+            ),
+          ),
+        ),
+      ),
+      rows.some((r) => r.result.partial)
+        ? h("p", { class: "muted" }, "미반영 카드는 혜택·연회비 모두 합계에 넣지 않았어요. 설정에서 조건을 채우면 반영돼요.")
+        : null,
+    ),
+  );
+
+  sections.push(renderScenarios(input));
+  sections.push(renderSimCards());
+
+  const selected = sim.sel === BASELINE ? { name: "현재 결제 방식", ...current } : (() => {
+    const x = out.scenarios.find((y) => y.scenario.id === sim.sel);
+    return { name: x.scenario.name, allocation: x.allocation, result: x.result };
+  })();
+  sections.push(renderSimDetail(selected, input));
+  sections.push(
+    h(
+      "p",
+      { class: "muted" },
+      state.persist
+        ? "조합·가상 카드는 설정과 함께 이 기기에 저장돼요. 설정 > 전체 삭제로 함께 지워져요."
+        : "조합·가상 카드는 탭을 닫으면 사라져요. 남기려면 설정에서 '이 기기에 저장'을 켜세요.",
+    ),
+  );
+  return sections;
+}
+
+function renderScenarios(input) {
+  const s = state.settings;
+  const cands = candidateCards(s);
+  const cats = [...new Set(input.pool.filter((t) => monthOf(t) >= input.from).map(categoryOf))];
+  return h(
+    "section",
+    {},
+    h("h2", {}, "조합"),
+    h(
+      "p",
+      { class: "muted" },
+      "고른 카드끼리 자동 배분해요: 가맹점별로 혜택(남은 월 한도 안에서)이 큰 카드 우선, 전월 실적이 모자란 카드는 손실이 가장 적은 지출부터 옮겨 실적을 먼저 채워요. 카테고리·가맹점을 직접 지정하면 그게 우선이에요.",
+    ),
+    s.scenarios.map((sc) => {
+      const inCombo = cands.filter((c) => sc.cardIds.includes(c.id));
+      const comboSelect = (value, onChange) =>
+        h(
+          "select",
+          { value: value ?? "", onchange: (e) => onChange(e.target.value || null) },
+          h("option", { value: "" }, "자동"),
+          inCombo.map((c) => h("option", { value: c.id }, c.name)),
+        );
+      const title = h("span", {}, sc.name);
+      const details = h(
+        "details",
+        {
+          class: "cardedit",
+          open: state.sim.open.has(sc.id),
+          ontoggle: () => (details.open ? state.sim.open.add(sc.id) : state.sim.open.delete(sc.id)),
+        },
+        h("summary", {}, title, " ", badge(`${inCombo.length}장`)),
+        field(
+          "이름",
+          textIn(sc.name, (v) => {
+            sc.name = v.trim() || "이름 없는 조합";
+            title.textContent = sc.name;
+            changed(false);
+          }),
+        ),
+        h("h3", {}, "카드"),
+        cands.length
+          ? cands.map((c) =>
+              h(
+                "label",
+                { class: "check" },
+                h("input", {
+                  type: "checkbox",
+                  checked: sc.cardIds.includes(c.id),
+                  onchange: (e) => {
+                    sc.cardIds = e.target.checked ? [...sc.cardIds, c.id] : sc.cardIds.filter((id) => id !== c.id);
+                    changed();
+                  },
+                }),
+                simCardLabel(c),
+              ),
+            )
+          : h("p", { class: "muted" }, "카드가 없어요. 설정에서 카드를 추가하거나 아래에서 가상 카드를 만드세요."),
+        h("h3", {}, "카테고리 지정"),
+        cats.map((cat) =>
+          h(
+            "label",
+            { class: "field inline" },
+            cat,
+            comboSelect(sc.pins.categories[cat], (v) => {
+              if (v) sc.pins.categories[cat] = v;
+              else delete sc.pins.categories[cat];
+              changed();
+            }),
+          ),
+        ),
+        h("h3", {}, "가맹점 지정 (카테고리보다 우선)"),
+        sc.pins.merchants.map((p) =>
+          h(
+            "div",
+            { class: "row" },
+            textIn(p.match, (v) => ((p.match = v.trim()), changed(false)), { placeholder: "가맹점 포함 문자열", "aria-label": "가맹점" }),
+            comboSelect(p.cardId, (v) => ((p.cardId = v), changed())),
+            h("button", { type: "button", "aria-label": "지정 삭제", onclick: () => ((sc.pins.merchants = sc.pins.merchants.filter((x) => x !== p)), changed()) }, "×"),
+          ),
+        ),
+        h(
+          "div",
+          { class: "row" },
+          h("button", { type: "button", onclick: () => (sc.pins.merchants.push({ id: newId("p"), match: "", cardId: null }), changed()) }, "+ 가맹점 지정"),
+          h(
+            "button",
+            {
+              type: "button",
+              class: "danger",
+              onclick: () => {
+                if (!confirm(`'${sc.name}' 조합을 삭제할까요?`)) return;
+                s.scenarios = s.scenarios.filter((x) => x !== sc);
+                changed();
+              },
+            },
+            "조합 삭제",
+          ),
+        ),
+      );
+      return details;
+    }),
+    h(
+      "button",
+      {
+        type: "button",
+        class: "primary",
+        onclick: () => {
+          const sc = { id: newId("s"), name: `조합 ${s.scenarios.length + 1}`, cardIds: defaultScenarioCardIds(s), pins: { categories: {}, merchants: [] } };
+          s.scenarios.push(sc);
+          state.sim.open.add(sc.id);
+          state.sim.sel = sc.id;
+          changed();
+        },
+      },
+      "+ 조합 추가",
+    ),
+  );
+}
+
+function renderSimCards() {
+  const s = state.settings;
+  return h(
+    "section",
+    {},
+    h("h2", {}, "가상 카드"),
+    h("p", { class: "muted" }, "아직 없는 카드의 조건을 넣어 조합에 넣어 볼 수 있어요. 해지 카드는 조합에서 직접 고를 때만 들어가요."),
+    s.simCards.map((c) => renderCardEdit(c, { virtual: true })),
+    h(
+      "button",
+      {
+        type: "button",
+        onclick: () => {
+          const c = { ...newCard(`가상 카드 ${s.simCards.length + 1}`), virtual: true };
+          s.simCards.push(c);
+          state.open.add(c.id);
+          changed();
+        },
+      },
+      "+ 가상 카드",
+    ),
+  );
+}
+
+function renderSimDetail(sel, input) {
+  const r = sel.result;
+  const cardName = (id) => (id == null ? "카드 없음" : candidateCards(state.settings).find((c) => c.id === id)?.name ?? "(삭제된 카드)");
+  return h(
+    "section",
+    {},
+    h("h2", {}, `상세: ${sel.name}`),
+    r.cards.length ? null : h("p", { class: "muted" }, "조합에 카드가 없어요."),
+    r.cards.map((cr) =>
+      h(
+        "div",
+        { class: "perf" },
+        h(
+          "div",
+          { class: "title" },
+          cr.card.name,
+          cr.card.virtual ? badge("가상") : cr.card.status !== "보유" ? badge(cr.card.status) : null,
+          cr.complete ? null : badge(`조건 미입력 — 결과에 미반영: ${cr.missing.join(", ")}`, "warn"),
+        ),
+        cr.rowIssues.length ? h("p", { class: "warn" }, `${cr.rowIssues.join(" · ")} (이 행은 계산에서 빠졌어요)`) : null,
+        h(
+          "div",
+          { class: "nums" },
+          h("span", {}, `사용 ${won(cr.spend)}`),
+          h(
+            "span",
+            { class: "left" },
+            cr.complete ? `혜택 ${won(cr.benefit)} − 연회비 ${won(cr.fee)} = ${won(cr.net)}` : `미반영 (참고: 계산된 달 혜택 ${won(cr.benefitKnownPart)})`,
+          ),
+        ),
+        h(
+          "div",
+          { class: "scroll" },
+          h(
+            "table",
+            { class: "months" },
+            h("thead", {}, h("tr", {}, h("th", {}, "월"), h("th", {}, "사용"), h("th", {}, "실적"), h("th", {}, "전월 실적"), h("th", {}, "혜택"))),
+            h(
+              "tbody",
+              {},
+              cr.months.map((m) =>
+                h(
+                  "tr",
+                  {},
+                  h("td", {}, m.month),
+                  h("td", { class: "num" }, won(m.spend)),
+                  h("td", { class: "num" }, won(m.perf), m.perfSource === "명세서" ? [" ", sourceBadge("명세서")] : null),
+                  h(
+                    "td",
+                    { class: "num" },
+                    won(m.prevPerf),
+                    m.prevAssumed ? [" ", badge("전월 없음·같은 달로 가정", "est")] : null,
+                    " ",
+                    m.eligible == null ? badge("기준 미입력", "warn") : m.eligible ? badge("충족", "good") : badge("미달", "bad"),
+                  ),
+                  h(
+                    "td",
+                    { class: "num" },
+                    m.benefit == null ? "미반영" : won(m.benefit),
+                    " ",
+                    sourceBadge(m.source),
+                    m.capped && m.source === "추정" && m.eligible ? [" ", badge("한도")] : null,
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    ),
+    h("h3", {}, "카테고리별 배분"),
+    h(
+      "ul",
+      { class: "bars" },
+      allocationSummary(input, sel.allocation)
+        .slice(0, 12)
+        .map((x) =>
+          h(
+            "li",
+            {},
+            h("div", { class: "head" }, h("span", { class: "name" }, x.category), h("span", { class: "amt" }, won(x.total))),
+            h("div", { class: "muted" }, x.byCard.map((b) => `${cardName(b.cardId)} ${won(b.amount)}`).join(" · ")),
+          ),
+        ),
+    ),
+  );
+}
+
 // ───────── 설정 ─────────
 
 function renderSettings() {
@@ -742,6 +1105,7 @@ function renderStorage() {
             settings: defaultSettings(),
             persist: false,
             month: null,
+            sim: newSimState(),
             results: [],
             pending: new Map(),
             error: "",
@@ -764,7 +1128,7 @@ function numIn(value, onChange, placeholder = "") {
   return h("input", { inputmode: "numeric", value: value ?? "", placeholder, onchange: (e) => onChange(toNum(e.target.value)) });
 }
 
-function renderCardEdit(c) {
+function renderCardEdit(c, { virtual = false } = {}) {
   const set =
     (k, rerender = false) =>
     (v) => {
@@ -783,7 +1147,7 @@ function renderCardEdit(c) {
       open: state.open.has(c.id),
       ontoggle: () => (details.open ? state.open.add(c.id) : state.open.delete(c.id)),
     },
-    h("summary", {}, title, " ", badge(c.status)),
+    h("summary", {}, title, " ", virtual ? badge("가상") : badge(c.status)),
     field(
       "이름",
       textIn(c.name, (v) => {
@@ -791,24 +1155,34 @@ function renderCardEdit(c) {
         title.textContent = c.name;
       }),
     ),
-    field(
-      "결제수단 매칭 문자열 (쉼표 구분, 뱅크샐러드 결제수단에 포함되면 이 카드)",
-      textIn(c.match.join(", "), (v) => set("match")(splitList(v)), { placeholder: "예: 가상카드 체크" }),
-    ),
+    virtual
+      ? h("p", { class: "muted" }, "시뮬레이션에만 쓰는 카드예요. 실제 거래의 카드 귀속에는 쓰지 않아요.")
+      : field(
+          "결제수단 매칭 문자열 (쉼표 구분, 뱅크샐러드 결제수단에 포함되면 이 카드)",
+          textIn(c.match.join(", "), (v) => set("match")(splitList(v)), { placeholder: "예: 가상카드 체크" }),
+        ),
     h(
       "div",
       { class: "grid2" },
-      field(
-        "상태",
-        h(
-          "select",
-          { value: c.status, onchange: (e) => set("status", true)(e.target.value) },
-          CARD_STATUSES.map((st) => h("option", { value: st }, st)),
-        ),
-      ),
+      virtual
+        ? null
+        : field(
+            "상태",
+            h(
+              "select",
+              { value: c.status, onchange: (e) => set("status", true)(e.target.value) },
+              CARD_STATUSES.map((st) => h("option", { value: st }, st)),
+            ),
+          ),
       field("연회비(원)", numIn(c.annualFee, set("annualFee"))),
       field("전월 실적 기준(원)", numIn(c.target, set("target"), "예: 300000")),
       field("월 혜택 한도(원)", numIn(c.monthlyLimit, set("monthlyLimit"))),
+    ),
+    h(
+      "label",
+      { class: "check" },
+      h("input", { type: "checkbox", checked: c.limitNone, onchange: (e) => set("limitNone")(e.target.checked) }),
+      "월 한도 없음 (확인함)",
     ),
     h("h3", {}, "실적 제외 항목"),
     field("카테고리 (대/소분류, 쉼표)", textIn(c.excludes.categories.join(", "), setEx("categories"))),
@@ -868,7 +1242,9 @@ function renderCardEdit(c) {
           onclick: () => {
             if (!confirm(`'${c.name}' 카드를 삭제할까요?`)) return;
             const s = state.settings;
-            s.cards = s.cards.filter((x) => x !== c);
+            if (virtual) s.simCards = s.simCards.filter((x) => x !== c);
+            else s.cards = s.cards.filter((x) => x !== c);
+            for (const sc of s.scenarios) sc.cardIds = sc.cardIds.filter((id) => id !== c.id);
             changed();
           },
         },
@@ -985,7 +1361,7 @@ function renderExcludeRules() {
 
 // ───────── 렌더/부트 ─────────
 
-const VIEWS = { import: renderImport, dashboard: renderDashboard, txs: renderTxs, settings: renderSettings };
+const VIEWS = { import: renderImport, dashboard: renderDashboard, txs: renderTxs, sim: renderSim, settings: renderSettings };
 
 function setTab(tab) {
   state.tab = tab;

@@ -16,6 +16,7 @@ const zip = await load("zip.js");
 const xlsx = await load("xlsx.js");
 const model = await load("model.js");
 const { processFile } = await load("importer.js");
+const sim = await load("simulate.js");
 
 // ───────── 픽스처 생성기 ─────────
 
@@ -482,6 +483,212 @@ describe("card-manager", () => {
       const [rec] = model.findRecurring(list, model.defaultSettings(), "2031-06");
       assert.equal(rec?.cadence, "매월");
       assert.equal(rec?.lastDate, "2031-06-07");
+    });
+  });
+
+  describe("simulation", () => {
+    // 가상 데이터. 1월 실적 → 2월 혜택을 본다(기간 2031-02 한 달, 1월은 전월 데이터로만 쓰임).
+    const row = (date: string, content: string, amount: number, method = "테스트카드A", major = "쇼핑"): Cell[] => [
+      date, "10:00", "지출", major, "", content, amount, "KRW", method, "",
+    ];
+    const build = (rows: Cell[][]) => model.withIds(model.parseLedgerRows([HEADER, ...rows]).txs);
+    const fullCard = (over: Record<string, unknown> = {}) => ({
+      ...model.newCard("카드A"),
+      id: "A",
+      match: ["테스트카드A"],
+      target: 300000,
+      excludesNone: true,
+      limitNone: true,
+      annualFee: 0,
+      rates: [{ id: "r", kind: "all", match: "", discount: 10, points: 0 }],
+      ...over,
+    });
+    const setup = (card = fullCard(), extra: any[] = []) => {
+      const s = model.normalizeSettings({ cards: [card, ...extra] });
+      return s;
+    };
+    const feb = { from: "2031-02", to: "2031-02" };
+    const run = (rows: Cell[][], s: any, opts: Record<string, unknown> = {}, cardIds = ["A"]) =>
+      sim.simulate(build(rows), s, { ...feb, ...opts }, [{ id: "s1", name: "조합", cardIds, pins: { categories: {}, merchants: [] } }]);
+    const cardOf = (res: any, id: string) => res.cards.find((c: any) => c.card.id === id);
+
+    it("applies the previous-month performance threshold at -1 / exact / +1 won", () => {
+      for (const [janSpend, expected] of [
+        [299999, 0],
+        [300000, 5000],
+        [300001, 5000],
+      ] as const) {
+        const out = run([row("2031-01-01", "가상백화점", -janSpend), row("2031-02-03", "가상마트", -50000)], setup());
+        for (const res of [out.current.result, out.scenarios[0].result]) {
+          const m = cardOf(res, "A").months[0];
+          assert.equal(m.prevPerf, janSpend);
+          assert.equal(m.prevAssumed, false);
+          assert.equal(m.eligible, janSpend >= 300000, `jan ${janSpend}`);
+          assert.equal(m.benefit, expected, `jan ${janSpend}`);
+          assert.equal(res.benefit, expected);
+        }
+      }
+    });
+
+    it("caps benefits at the monthly limit", () => {
+      const rows = [row("2031-01-01", "가상백화점", -300000), row("2031-02-03", "가상마트", -50000)];
+      for (const [limit, benefit, capped] of [
+        [3000, 3000, true],
+        [5000, 5000, false],
+        [8000, 5000, false],
+      ] as const) {
+        const m = cardOf(run(rows, setup(fullCard({ limitNone: false, monthlyLimit: limit }))).scenarios[0].result, "A").months[0];
+        assert.equal(m.benefit, benefit, `limit ${limit}`);
+        assert.equal(m.capped, capped);
+      }
+    });
+
+    it("subtracts the annual fee once per year, allowing a negative net", () => {
+      const rows = [row("2031-01-01", "가상백화점", -300000), row("2031-02-03", "가상마트", -50000)];
+      const res = run(rows, setup(fullCard({ annualFee: 30000 }))).scenarios[0].result;
+      assert.equal(res.benefit, 5000);
+      assert.equal(res.fee, 30000);
+      assert.equal(res.net, -25000);
+      assert.equal(cardOf(res, "A").net, -25000);
+      // 연 1회(월할 아님): 12개월 1회, 13개월 2회
+      assert.equal(sim.feeCount(1), 1);
+      assert.equal(sim.feeCount(12), 1);
+      assert.equal(sim.feeCount(13), 2);
+      const year = sim.simulate(build(rows), setup(fullCard({ annualFee: 30000 })), { from: "2030-03", to: "2031-02" }, []);
+      assert.equal(year.current.result.fee, 30000);
+      assert.equal(year.current.result.months.length, 12);
+    });
+
+    it("lets a refund pull the previous month below the threshold", () => {
+      const rows = [
+        row("2031-01-01", "가상백화점", -300000),
+        row("2031-01-20", "가상백화점", 1000), // 부분 환불
+        row("2031-02-03", "가상마트", -50000),
+      ];
+      const out = run(rows, setup());
+      for (const res of [out.current.result, out.scenarios[0].result]) {
+        const m = cardOf(res, "A").months[0];
+        assert.equal(m.prevPerf, 299000);
+        assert.equal(m.eligible, false);
+        assert.equal(m.benefit, 0);
+      }
+    });
+
+    it("marks cards with missing conditions as not reflected and leaves them out of totals", () => {
+      const rows = [row("2031-01-01", "가상백화점", -300000), row("2031-02-03", "가상마트", -50000, "테스트카드B")];
+      const b = { ...model.newCard("카드B"), id: "B", match: ["테스트카드B"], annualFee: 20000, rates: [{ id: "x", kind: "category", match: "", discount: 5, points: null }] };
+      const out = run(rows, setup(fullCard(), [b]), {}, ["A", "B"]);
+      const cond = sim.cardConditions(b);
+      assert.deepEqual(cond.missing, ["실적 기준", "실적 제외 항목", "할인·적립률", "월 한도"]);
+      assert.deepEqual(cond.rowIssues, ["할인·적립 행 '카테고리' 대상 미입력"]);
+      for (const res of [out.current.result, out.scenarios[0].result]) {
+        const rb = cardOf(res, "B");
+        assert.equal(rb.complete, false);
+        assert.equal(rb.benefit, null);
+        assert.equal(rb.net, null);
+        assert.equal(res.partial, true);
+        assert.deepEqual(res.ignored.map((x: any) => x.name), ["카드B"]);
+        // 미반영 카드의 연회비(20000)도 합계에 넣지 않는다
+        assert.equal(res.fee, 0);
+      }
+      // 현재: 2월 지출은 카드B → 카드A 혜택 0. 조합: 자동 배분이 혜택 있는 카드A로 보낸다.
+      assert.equal(out.current.result.benefit, 0);
+      assert.equal(out.scenarios[0].result.benefit, 5000);
+      assert.equal(out.scenarios[0].diff, 5000);
+      // 연회비만 비어 있어도 미반영
+      assert.deepEqual(sim.cardConditions(fullCard({ annualFee: null })).missing, ["연회비"]);
+    });
+
+    it("excludes unassigned easy-pay spending by default and includes it on request", () => {
+      const rows = [
+        row("2031-01-01", "가상백화점", -300000),
+        row("2031-02-03", "가상마트", -30000),
+        row("2031-02-04", "가상몰", -20000, "네이버페이"),
+      ];
+      const off = run(rows, setup());
+      assert.deepEqual(off.input.unassigned, { amount: 20000, count: 1, included: false });
+      assert.equal(off.scenarios[0].result.spend, 30000);
+      assert.equal(off.scenarios[0].result.benefit, 3000);
+      const on = run(rows, setup(), { includeUnassigned: true });
+      assert.equal(on.input.unassigned.included, true);
+      assert.equal(on.scenarios[0].result.spend, 50000);
+      assert.equal(on.scenarios[0].result.benefit, 5000);
+      // 현재 결제 방식에서는 원카드를 모르므로 어떤 카드 혜택에도 들어가지 않는다
+      assert.equal(on.current.result.benefit, 3000);
+      assert.equal(on.current.result.offCard, 20000);
+    });
+
+    it("allocates to the best card, fills an unmet target, and honors manual pins", () => {
+      const rows = [
+        row("2031-01-01", "가상백화점", -300000),
+        row("2031-02-03", "가상카페", -20000, "테스트카드A", "식비"),
+        row("2031-02-05", "가상몰", -40000),
+      ];
+      const a = fullCard({ target: 0 });
+      const b = fullCard({ id: "B", name: "카드B", match: ["테스트카드B"], target: 30000, rates: [{ id: "r", kind: "all", match: "", discount: 5, points: 0 }] });
+      const s = setup(a, [b]);
+      const list = build(rows);
+      const input = sim.spendPool(list, s, feb);
+      const byMerchant = (alloc: Map<string, string>) =>
+        Object.fromEntries(list.filter((t: any) => t.date >= "2031-02").map((t: any) => [t.content, alloc.get(t.id)]));
+      // B 목표 없음 → 전부 혜택 큰 A
+      assert.deepEqual(byMerchant(sim.allocate(input.pool, [a, { ...b, target: null }])), { 가상카페: "A", 가상몰: "A" });
+      // B 실적 30000 미달 → 손실 대비 실적이 같은 비율이면 큰 가맹점 하나로 채운다
+      const filled = sim.allocate(input.pool, [a, b]);
+      const got = byMerchant(filled);
+      assert.equal(got.가상카페, "A");
+      assert.equal(got.가상몰, "B");
+      // 채울 수 없으면(목표 100만) 옮기지 않는다
+      assert.deepEqual(byMerchant(sim.allocate(input.pool, [a, { ...b, target: 1_000_000 }])), { 가상카페: "A", 가상몰: "A" });
+      // 수동 지정: 가맹점 > 카테고리
+      const pinned = sim.allocate(input.pool, [a, b], { categories: { 식비: "B", 쇼핑: "B" }, merchants: [{ id: "p", match: "가상몰", cardId: "A" }] });
+      assert.deepEqual(byMerchant(pinned), { 가상카페: "B", 가상몰: "A" });
+    });
+
+    it("keeps refunds on the card that got the purchase", () => {
+      const rows = [
+        row("2031-01-01", "가상몰", -100000),
+        row("2031-02-02", "가상몰", 30000), // 전월 구매의 환불
+      ];
+      const a = fullCard({ target: 0 });
+      const b = fullCard({ id: "B", name: "카드B", match: ["테스트카드B"], target: 0, rates: [{ id: "r", kind: "category", match: "쇼핑", discount: 20, points: 0 }] });
+      const list = build(rows);
+      const alloc = sim.allocate(sim.spendPool(list, setup(a, [b]), feb).pool, [a, b]);
+      assert.deepEqual([...alloc.values()], ["B", "B"]);
+    });
+
+    it("uses statement values only when the simulated allocation matches the actual one", () => {
+      const rows = [row("2031-01-01", "가상백화점", -300000), row("2031-02-03", "가상마트", -50000)];
+      const s = setup();
+      s.statements["A|2031-02"] = { performance: null, benefit: 4321 };
+      const out = run(rows, s);
+      assert.equal(cardOf(out.current.result, "A").months[0].source, "명세서");
+      assert.equal(out.current.result.benefit, 4321);
+      assert.equal(out.scenarios[0].result.benefit, 4321);
+      const v = { ...fullCard({ id: "V", name: "가상", match: [] }), virtual: true };
+      s.simCards = [v];
+      const virt = run(rows, s, {}, ["V"]);
+      assert.equal(cardOf(virt.scenarios[0].result, "V").months[0].source, "추정");
+      // 가상 카드는 1월 실적을 그대로 받는다(같은 배분 규칙)
+      assert.equal(virt.scenarios[0].result.benefit, 5000);
+    });
+
+    it("assumes the same month when the previous month was not imported", () => {
+      const rows = [row("2031-02-03", "가상마트", -400000)];
+      const m = cardOf(run(rows, setup()).scenarios[0].result, "A").months[0];
+      assert.equal(m.prevAssumed, true);
+      assert.equal(m.eligible, true);
+      assert.equal(m.benefit, 40000);
+    });
+
+    it("picks the last 12 months by default and keeps sim data in settings", () => {
+      const list = build([row("2030-01-05", "가상", -1), row("2031-06-05", "가상", -1)]);
+      assert.deepEqual(sim.defaultPeriod(list), { from: "2030-07", to: "2031-06" });
+      assert.deepEqual(sim.defaultPeriod(build([row("2031-05-05", "가상", -1)])), { from: "2031-05", to: "2031-05" });
+      const s = model.normalizeSettings({ simCards: [{ name: "V" }], scenarios: [{ id: "x", name: "n" }] });
+      assert.equal(s.simCards[0].virtual, true);
+      assert.deepEqual(s.scenarios[0].pins, { categories: {}, merchants: [] });
+      assert.deepEqual(model.defaultSettings().scenarios, []);
     });
   });
 
