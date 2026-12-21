@@ -49,7 +49,12 @@ import {
   type PeperoTreeOptions,
 } from "./apps/pepero-tree.js";
 import { handleVarchiveCardRequest } from "./apps/varchive-card.js";
-import { handleYtGrowthRequest, type YtGrowthOptions } from "./apps/yt-growth.js";
+import {
+  handleYtGrowthRequest,
+  verifyBearerToken,
+  YT_GROWTH_SNAPSHOTS_PATH,
+  type YtGrowthOptions,
+} from "./apps/yt-growth.js";
 import {
   isValidKvKey,
   KvInvalidKeyError,
@@ -913,6 +918,40 @@ export function handleRequest(
       200,
       { apps: registry.apps.map((app) => access.effectiveManifest(app)) },
       headOnly,
+    );
+    return;
+  }
+
+  // 머신 인제스트: yt-growth 스냅샷 POST 는 유효한 Bearer 인제스트 토큰이면 SSO 게이트를 건너뛴다.
+  // (주간 루틴의 push.sh 는 321 세션 쿠키가 없다. 토큰은 핸들러에서도 다시 검증한다.)
+  if (
+    method === "POST" &&
+    pathname === YT_GROWTH_SNAPSHOTS_PATH &&
+    ytGrowthOptions &&
+    verifyBearerToken(
+      typeof req.headers.authorization === "string" ? req.headers.authorization : undefined,
+      ytGrowthOptions.getIngestToken
+        ? ytGrowthOptions.getIngestToken()
+        : process.env.YT_GROWTH_INGEST_TOKEN || process.env.INGEST_TOKEN,
+    )
+  ) {
+    dispatchAppRequest(
+      req,
+      res,
+      url,
+      pathname,
+      method,
+      isReadMethod,
+      headOnly,
+      registry,
+      kvStore,
+      ytGrowthOptions,
+      peperoTreeOptions,
+      ga4MeasurementId,
+      false,
+      n2cAdsService,
+      adsensePublisherId,
+      access,
     );
     return;
   }
