@@ -1,0 +1,8 @@
+{
+  "name": "card-manager",
+  "title": "카드 관리",
+  "description": "뱅크샐러드 엑셀을 브라우저에서만 읽어 카드별 지출과 전월 실적을 확인합니다. 데이터는 서버로 보내지 않습니다.",
+  "icon": "💳",
+  "visibility": "private",
+  "analytics": false
+}
