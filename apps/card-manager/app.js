@@ -31,7 +31,7 @@ const state = {
   month: null,
   results: [], // 가져오기 결과
   pending: new Map(), // 결과 id → File (비밀번호 재입력 대기, 메모리에만)
-  busy: false,
+  busy: 0, // 진행 중인 가져오기 수
   txFilter: { month: "", kind: "all", q: "", limit: 100 },
   open: new Set(), // 펼친 카드 설정
   merchantsAll: false,
@@ -84,32 +84,44 @@ const badge = (text, kind = "") => h("span", { class: `badge ${kind}` }, text);
 const sourceBadge = (src) => badge(src, src === "명세서" ? "stmt" : "est");
 
 let saveTimer = 0;
+let saving = Promise.resolve();
 function persistSoon() {
   if (!state.persist) return;
   clearTimeout(saveTimer);
   saveTimer = setTimeout(() => {
-    saveState({ txs: txList(), settings: state.settings }).catch(() => {
+    if (!state.persist) return;
+    saving = saveState({ txs: txList(), settings: state.settings }).catch(() => {
       state.error = "이 기기에 저장하지 못했어요 (저장 공간 또는 브라우저 설정을 확인하세요).";
       render();
     });
   }, 300);
 }
-function changed() {
+/** 예약된·진행 중인 저장을 멈추고 이 기기의 데이터를 지운다(삭제 뒤 저장이 되살리지 않게). */
+async function stopAndWipe() {
+  state.persist = false;
+  clearTimeout(saveTimer);
+  await saving;
+  await wipeAll();
+}
+/** 설정·데이터 변경 후 저장 예약. rerender=false는 입력 칸 수정처럼 화면 구조가 안 바뀌는 경우
+ *  (다시 그리면 blur 직후의 클릭이 사라진다). */
+function changed(rerender = true) {
   persistSoon();
-  render();
+  if (rerender) render();
 }
 
 // ───────── 가져오기 ─────────
 
 async function importFiles(files, password) {
-  state.busy = true;
+  state.busy++;
+  const queued = files.map((file) => ({ file, result: { id: newId("f"), name: file.name } }));
+  state.results.unshift(...queued.map((q) => q.result).reverse());
   render();
-  for (const file of files) {
-    const result = { id: newId("f"), name: file.name };
-    state.results.unshift(result);
+  for (const { file, result } of queued) {
     await runImport(result, file, password);
+    render();
   }
-  state.busy = false;
+  state.busy--;
   changed();
 }
 
@@ -152,6 +164,7 @@ function renderImport() {
     type: "file",
     multiple: true,
     accept: ".xlsx,.zip",
+    disabled: state.busy > 0,
     onchange: () => {
       const files = [...input.files];
       const password = pw.value;
@@ -172,6 +185,7 @@ function renderImport() {
       ondrop: (e) => {
         e.preventDefault();
         drop.classList.remove("over");
+        if (state.busy) return;
         const files = [...(e.dataTransfer?.files ?? [])].filter((f) => /\.(xlsx|zip)$/i.test(f.name));
         const password = pw.value;
         pw.value = "";
@@ -179,7 +193,7 @@ function renderImport() {
       },
     },
     input,
-    h("strong", {}, state.busy ? "처리 중…" : "파일 선택 또는 여기로 끌어 놓기"),
+    h("strong", {}, state.busy ? "처리 중… 끝나면 다시 고를 수 있어요" : "파일 선택 또는 여기로 끌어 놓기"),
     h("div", { class: "muted" }, "뱅크샐러드 내보내기 .xlsx / 비밀번호 .zip, 여러 개 가능"),
   );
   const all = txList();
@@ -229,10 +243,10 @@ function renderResult(r) {
       pw.value = "";
       if (!file || !password) return;
       Object.assign(r, { status: undefined });
-      state.busy = true;
+      state.busy++;
       render();
       await runImport(r, file, password);
-      state.busy = false;
+      state.busy--;
       changed();
     };
     items.push(
@@ -669,7 +683,7 @@ function renderSettings() {
         value: s.easyPay.join(", "),
         onchange: (e) => {
           s.easyPay = splitList(e.target.value);
-          changed();
+          changed(false);
         },
       }),
     ),
@@ -703,8 +717,7 @@ function renderStorage() {
               e.target.checked = true;
               return;
             }
-            state.persist = false;
-            await wipeAll();
+            await stopAndWipe();
           }
           render();
         },
@@ -723,7 +736,7 @@ function renderStorage() {
         class: "danger",
         onclick: async () => {
           if (!confirm("불러온 거래, 카드 설정, 이 기기에 저장된 데이터를 모두 지울까요? 되돌릴 수 없어요.")) return;
-          await wipeAll();
+          await stopAndWipe();
           Object.assign(state, {
             txs: new Map(),
             settings: defaultSettings(),
@@ -752,14 +765,17 @@ function numIn(value, onChange, placeholder = "") {
 }
 
 function renderCardEdit(c) {
-  const set = (k) => (v) => {
-    c[k] = v;
-    changed();
-  };
+  const set =
+    (k, rerender = false) =>
+    (v) => {
+      c[k] = v;
+      changed(rerender);
+    };
   const setEx = (k) => (v) => {
     c.excludes[k] = splitList(v);
-    changed();
+    changed(false);
   };
+  const title = h("span", {}, c.name);
   const details = h(
     "details",
     {
@@ -767,8 +783,14 @@ function renderCardEdit(c) {
       open: state.open.has(c.id),
       ontoggle: () => (details.open ? state.open.add(c.id) : state.open.delete(c.id)),
     },
-    h("summary", {}, c.name, " ", badge(c.status)),
-    field("이름", textIn(c.name, (v) => set("name")(v.trim() || "이름 없는 카드"))),
+    h("summary", {}, title, " ", badge(c.status)),
+    field(
+      "이름",
+      textIn(c.name, (v) => {
+        set("name")(v.trim() || "이름 없는 카드");
+        title.textContent = c.name;
+      }),
+    ),
     field(
       "결제수단 매칭 문자열 (쉼표 구분, 뱅크샐러드 결제수단에 포함되면 이 카드)",
       textIn(c.match.join(", "), (v) => set("match")(splitList(v)), { placeholder: "예: 가상카드 체크" }),
@@ -780,7 +802,7 @@ function renderCardEdit(c) {
         "상태",
         h(
           "select",
-          { value: c.status, onchange: (e) => set("status")(e.target.value) },
+          { value: c.status, onchange: (e) => set("status", true)(e.target.value) },
           CARD_STATUSES.map((st) => h("option", { value: st }, st)),
         ),
       ),
@@ -818,9 +840,9 @@ function renderCardEdit(c) {
           h("option", { value: "category" }, "카테고리"),
           h("option", { value: "merchant" }, "가맹점"),
         ),
-        textIn(r.match, (v) => ((r.match = v.trim()), changed()), { placeholder: "대상", "aria-label": "대상", disabled: r.kind === "all" }),
-        numIn(r.discount, (v) => ((r.discount = v), changed()), "할인"),
-        numIn(r.points, (v) => ((r.points = v), changed()), "적립"),
+        textIn(r.match, (v) => ((r.match = v.trim()), changed(false)), { placeholder: "대상", "aria-label": "대상", disabled: r.kind === "all" }),
+        numIn(r.discount, (v) => ((r.discount = v), changed(false)), "할인"),
+        numIn(r.points, (v) => ((r.points = v), changed(false)), "적립"),
         h("button", { type: "button", "aria-label": "행 삭제", onclick: () => ((c.rates = c.rates.filter((x) => x !== r)), changed()) }, "×"),
       ),
     ),
@@ -898,7 +920,7 @@ function renderMerchantRules() {
       h(
         "div",
         { class: "row" },
-        textIn(r.match, (v) => ((r.match = v.trim()), changed()), { placeholder: "가맹점 포함 문자열", "aria-label": "가맹점" }),
+        textIn(r.match, (v) => ((r.match = v.trim()), changed(false)), { placeholder: "가맹점 포함 문자열", "aria-label": "가맹점" }),
         cardSelect(r.cardId, (v) => ((r.cardId = v), changed()), { auto: "카드 선택" }),
         h("button", { type: "button", "aria-label": "규칙 삭제", onclick: () => ((s.merchantRules = s.merchantRules.filter((x) => x !== r)), changed()) }, "×"),
       ),
@@ -933,7 +955,7 @@ function renderExcludeRules() {
           h("option", { value: "equals" }, "같음"),
           h("option", { value: "contains" }, "포함"),
         ),
-        textIn(r.value, (v) => ((r.value = v.trim()), changed()), { "aria-label": "값" }),
+        textIn(r.value, (v) => ((r.value = v.trim()), changed(false)), { "aria-label": "값" }),
         h("button", { type: "button", "aria-label": "규칙 삭제", onclick: () => ((s.excludeRules = s.excludeRules.filter((x) => x !== r)), changed()) }, "×"),
       ),
     ),

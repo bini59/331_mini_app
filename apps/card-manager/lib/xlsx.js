@@ -134,5 +134,7 @@ export async function readXlsx(bytes) {
     const xml = await text(path);
     sheets.push({ name, rows: xml == null ? [] : parseSheet(xml, shared) });
   }
-  return { sheets };
+  const pr = /<workbookPr\b([^>]*)>/.exec(stripPrefixes(workbook))?.[1] ?? "";
+  const d1904 = attr(pr, "date1904");
+  return { sheets, date1904: d1904 === "1" || d1904 === "true" };
 }

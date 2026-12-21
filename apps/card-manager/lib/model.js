@@ -86,7 +86,7 @@ export function parseAmount(v) {
  * `가계부 내역` 시트 행 → 거래 목록. 헤더는 이름으로 찾는다(열 순서 무관).
  * @returns {{ txs: object[], error?: string, skipped: number }}
  */
-export function parseLedgerRows(rows) {
+export function parseLedgerRows(rows, { date1904 = false } = {}) {
   const want = Object.entries(HEADERS);
   let headerIdx = -1;
   let col = null;
@@ -113,7 +113,11 @@ export function parseLedgerRows(rows) {
   let skipped = 0;
   for (const row of rows.slice(headerIdx + 1)) {
     if (!row || !row.some((c) => norm(c))) continue;
-    const get = (key) => row[col[key]];
+    const get = (key) => {
+      const v = row[col[key]];
+      // 1904 날짜 체계 워크북은 serial에 1462일을 더해 1900 체계로 맞춘다(시간 열은 하루의 분수라 그대로)
+      return date1904 && key === "date" && typeof v === "number" ? v + 1462 : v;
+    };
     const date = parseDate(get("date"));
     const amount = parseAmount(get("amount"));
     if (!date || amount == null) {
@@ -122,7 +126,8 @@ export function parseLedgerRows(rows) {
     }
     const rawTime = get("time");
     // 날짜 셀에 시간이 같이 들어 있고 시간 열이 비어 있으면 날짜 serial의 소수부를 쓴다
-    const time = parseTime(rawTime ?? "") || (typeof get("date") === "number" ? parseTime(get("date")) : "");
+    const rawDate = get("date");
+    const time = parseTime(rawTime ?? "") || (typeof rawDate === "number" ? parseTime(rawDate) : /:/.test(norm(rawDate)) ? parseTime(rawDate) : "");
     txs.push({
       date,
       time,
@@ -143,7 +148,7 @@ export function parseLedgerRows(rows) {
 export function parseWorkbook(workbook) {
   const sheet = workbook.sheets.find((s) => norm(s.name) === LEDGER_SHEET);
   if (!sheet) return { txs: [], skipped: 0, error: `'${LEDGER_SHEET}' 시트가 없어요` };
-  return parseLedgerRows(sheet.rows);
+  return parseLedgerRows(sheet.rows, { date1904: Boolean(workbook.date1904) });
 }
 
 // ───────── 중복 제거 ─────────
@@ -260,7 +265,8 @@ export function isEasyPay(method, settings) {
 }
 
 /**
- * 거래의 카드 귀속. 우선순위: 거래별 직접 연결 > 가맹점 규칙 > 결제수단 매핑 > 카드 매칭 문자열.
+ * 거래의 카드 귀속. 우선순위: 거래별 직접 연결 > (간편결제가 아닌) 카드 매칭 문자열 > 가맹점 규칙 > 결제수단 매핑.
+ * 가맹점 규칙은 카드를 모르는 거래(간편결제·미등록 결제수단)에만 적용해 실제 카드 결제를 옮기지 않는다.
  * 간편결제인데 원카드를 모르면 미지정, 그 밖의 등록 안 된 결제수단은 `method:<결제수단>`.
  * @returns {string} cardId | "unassigned" | "method:<결제수단>"
  */
@@ -268,15 +274,17 @@ export function resolveCard(tx, settings) {
   const cardIds = new Set(settings.cards.map((c) => c.id));
   const linked = settings.txLinks[tx.id];
   if (linked && cardIds.has(linked)) return linked;
-  const rule = settings.merchantRules.find((r) => r.cardId && cardIds.has(r.cardId) && has(tx.content, r.match));
-  if (rule) return rule.cardId;
-  const mapped = settings.methodMap[tx.method];
-  if (mapped && cardIds.has(mapped)) return mapped;
   const easy = isEasyPay(tx.method, settings);
+  const mapped = settings.methodMap[tx.method];
   if (!easy) {
     const card = settings.cards.find((c) => c.match.some((m) => has(tx.method, m)));
     if (card) return card.id;
+    // 간편결제가 아닌 결제수단의 명시적 매핑은 가맹점 규칙보다 우선
+    if (mapped && cardIds.has(mapped)) return mapped;
   }
+  const rule = settings.merchantRules.find((r) => r.cardId && cardIds.has(r.cardId) && has(tx.content, r.match));
+  if (rule) return rule.cardId;
+  if (mapped && cardIds.has(mapped)) return mapped;
   return easy || !tx.method ? UNASSIGNED : `method:${tx.method}`;
 }
 
@@ -419,7 +427,9 @@ export function cardStatus(txs, settings, card, month) {
   // 전월 실적: 명세서 값 우선
   const prev = prevMonth(month);
   const prevStmt = settings.statements[`${card.id}|${prev}`] ?? {};
-  const hasPrevData = txs.some((t) => monthOf(t) === prev);
+  // 가져온 기간이 전월 1일부터를 덮어야 전월 실적을 안다고 본다(중간부터 가져온 달은 모름)
+  const period = periodOf(txs);
+  const hasPrevData = Boolean(period) && period.from <= `${prev}-01` && period.to >= `${prev}-01`;
   const prevPerf = isNum(prevStmt.performance) ? prevStmt.performance : hasPrevData ? estimatePerformance(txs, settings, card, prev) : null;
   const prevAchieved = target == null || prevPerf == null ? null : prevPerf >= target;
 
@@ -501,32 +511,31 @@ export function findRecurring(txs, settings, month) {
 function evaluateCadence(set) {
   const txs = [...set].sort((a, b) => (a.date + a.time < b.date + b.time ? -1 : 1));
   const last = txs[txs.length - 1];
-  // 1) 연속 월: 서로 다른 달이 3개월 이상 연달아
-  const months = [...new Set(txs.map(monthOf))].map(monthIndex).sort((a, b) => a - b);
+  // 1) 연속 월: 서로 다른 달이 3개월 이상 연달아. 한 달에 여러 건이면 중앙값에 가장 가까운 1건만 본다.
+  const med = median(txs.map(spendOf));
+  const perMonth = new Map();
+  for (const t of txs) {
+    const mi = monthIndex(monthOf(t));
+    const cur = perMonth.get(mi);
+    if (!cur || Math.abs(spendOf(t) - med) < Math.abs(spendOf(cur) - med)) perMonth.set(mi, t);
+  }
+  const months = [...perMonth.keys()].sort((a, b) => a - b);
   let run = 1;
   let bestRun = 1;
-  let runEnd = months[0];
   for (let i = 1; i < months.length; i++) {
     run = months[i] === months[i - 1] + 1 ? run + 1 : 1;
-    if (run >= bestRun) {
-      bestRun = run;
-      runEnd = months[i];
-    }
+    bestRun = Math.max(bestRun, run);
   }
-  if (bestRun >= 3) {
-    const inRun = txs.filter((t) => {
-      const mi = monthIndex(monthOf(t));
-      return mi > runEnd - bestRun && mi <= runEnd;
-    });
-    // 한 달에 여러 번 찍힌 경우(주간 결제)는 월 단위로 보지 않는다
-    if (inRun.length === bestRun) return { txs: inRun, count: bestRun, cadence: "매월", last: inRun[inRun.length - 1] };
+  // 주간 결제처럼 한 달에 여러 번 찍히는 가맹점은 월 단위가 아니라 주기로 판단한다
+  if (bestRun >= 3 && perMonth.size * 2 > txs.length) {
+    return { txs: [...perMonth.values()], count: perMonth.size, cadence: "매월", last };
   }
   // 2) 근사 주기: 간격이 중앙값 ±25% 안 (5일 이상)
   const days = txs.map((t) => dayNum(t.date));
   const gaps = days.slice(1).map((d, i) => d - days[i]);
-  const med = median(gaps);
-  if (med >= 5 && gaps.every((g) => Math.abs(g - med) <= med * 0.25)) {
-    return { txs, count: txs.length, cadence: `약 ${Math.round(med)}일마다`, last };
+  const gapMed = median(gaps);
+  if (gapMed >= 5 && gaps.every((g) => Math.abs(g - gapMed) <= gapMed * 0.25)) {
+    return { txs, count: txs.length, cadence: `약 ${Math.round(gapMed)}일마다`, last };
   }
   return null;
 }

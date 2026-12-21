@@ -173,8 +173,8 @@ function zipCryptoDecrypt(data, password, entry) {
     out[i] = c;
   }
   // 헤더 마지막 바이트 = CRC 상위 바이트(데이터 디스크립터 사용 시 수정 시각 상위 바이트)
-  const check = entry.flags & 0x8 ? (entry.modTime >>> 8) & 0xff : entry.crc >>> 24;
-  if (out[11] !== check) throw new ZipPasswordError();
+  // 도구마다 달라서 둘 다 허용한다. 진짜 오류는 뒤의 압축 해제·CRC 검사에서 걸러진다.
+  if (out[11] !== entry.crc >>> 24 && out[11] !== ((entry.modTime >>> 8) & 0xff)) throw new ZipPasswordError();
   return out.subarray(12);
 }
 

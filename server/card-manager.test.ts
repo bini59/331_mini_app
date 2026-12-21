@@ -302,6 +302,11 @@ describe("card-manager", () => {
       assert.equal(tx.amount, -1200);
       assert.equal(tx.currency, "KRW");
       assert.equal(model.parseDate("2031.3.2"), "2031-03-02");
+      const [withTime] = model.parseLedgerRows([HEADER, ["2031-03-02 13:22", "", "지출", "", "", "가상", -1, "", "x", ""]]).txs;
+      assert.equal(withTime.time, "13:22:00");
+      const [d1904] = model.parseLedgerRows([HEADER, [47909 - 1462, 0.5, "지출", "", "", "가상", -1, "", "x", ""]], { date1904: true }).txs;
+      assert.equal(d1904.date, "2031-03-02");
+      assert.equal(d1904.time, "12:00:00");
       assert.equal(model.parseTime("오후 1:05"), "13:05:00");
     });
   });
@@ -387,6 +392,30 @@ describe("card-manager", () => {
       assert.equal(model.resolveCard({ ...naver, method: "가상은행" }, model.defaultSettings()), "method:가상은행");
     });
 
+    it("applies merchant rules only to transactions without a known card", () => {
+      const { s } = settingsWithCard();
+      s.cards.push({ ...model.newCard("카드B"), id: "B", match: ["테스트카드B"] });
+      s.merchantRules.push({ id: "m", match: "가상몰", cardId: "B" });
+      const list = txs();
+      const naver = list.find((t: any) => t.method === "네이버페이");
+      assert.equal(model.resolveCard(naver, s), "B");
+      assert.equal(model.resolveCard({ ...naver, method: "테스트카드A" }, s), "A");
+    });
+
+    it("treats a partially imported previous month as unknown", () => {
+      const { s, card } = settingsWithCard();
+      card.target = 1_000_000;
+      card.rates.push({ id: "r", kind: "all", match: "", discount: 1, points: 0 });
+      const list = txs(); // 2031-03-02부터
+      const april = { ...list[0], id: "x", date: "2031-04-01" };
+      const st = model.cardStatus([...list, april], s, card, "2031-04");
+      assert.equal(st.prevAchieved, null);
+      assert.equal(st.benefit, 45);
+      const full = [{ ...list[0], id: "y", date: "2031-03-01" }, ...list, april];
+      assert.equal(model.cardStatus(full, s, card, "2031-04").prevAchieved, false);
+      assert.equal(model.cardStatus(full, s, card, "2031-04").benefit, 0);
+    });
+
     it("computes performance boundaries and applies performance exclusions", () => {
       const { s, card } = settingsWithCard();
       const list = txs(); // 카드A 실적 = 9000 - 10000 = -1000 → 네이버페이 매핑 후 29000
@@ -438,6 +467,21 @@ describe("card-manager", () => {
       const rec = model.findRecurring(list, model.defaultSettings(), "2031-03");
       assert.deepEqual(rec.map((r: any) => [r.merchant, r.cadence, r.count]), [["가상스트리밍", "매월", 3]]);
       assert.equal(model.findRecurring(list, model.defaultSettings(), "2031-02").length, 0);
+    });
+    it("keeps recurring candidates with a gap or an extra charge in a month", () => {
+      const row = (date: string, amount: number): Cell[] => [date, "01:00", "지출", "문화", "구독", "가상구독", amount, "KRW", "테스트카드A", ""];
+      const rows = [
+        row("2031-01-07", -9900),
+        row("2031-02-07", -9900),
+        row("2031-02-20", -9900), // 같은 달 추가 결제
+        row("2031-03-07", -9900),
+        row("2031-05-07", -9900),
+        row("2031-06-07", -9900),
+      ];
+      const list = model.withIds(model.parseLedgerRows([HEADER, ...rows]).txs);
+      const [rec] = model.findRecurring(list, model.defaultSettings(), "2031-06");
+      assert.equal(rec?.cadence, "매월");
+      assert.equal(rec?.lastDate, "2031-06-07");
     });
   });
 
