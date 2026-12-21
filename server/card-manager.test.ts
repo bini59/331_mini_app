@@ -618,31 +618,63 @@ describe("card-manager", () => {
       assert.equal(on.current.result.offCard, 20000);
     });
 
-    it("allocates to the best card, fills an unmet target, and honors manual pins", () => {
+    it("allocates to the best card, fills an unmet target only when it pays, and honors manual pins", () => {
       const rows = [
         row("2031-01-01", "가상백화점", -300000),
         row("2031-02-03", "가상카페", -20000, "테스트카드A", "식비"),
         row("2031-02-05", "가상몰", -40000),
+        row("2031-03-03", "가상카페", -20000, "테스트카드A", "식비"),
+        row("2031-03-05", "가상몰", -40000),
       ];
-      const a = fullCard({ target: 0 });
-      const b = fullCard({ id: "B", name: "카드B", match: ["테스트카드B"], target: 30000, rates: [{ id: "r", kind: "all", match: "", discount: 5, points: 0 }] });
+      // A: 10% 한도 2000 / B: 5% 한도 없음, 실적 50000
+      const a = fullCard({ target: 0, limitNone: false, monthlyLimit: 2000 });
+      const b = fullCard({ id: "B", name: "카드B", match: ["테스트카드B"], target: 50000, rates: [{ id: "r", kind: "all", match: "", discount: 5, points: 0 }] });
       const s = setup(a, [b]);
       const list = build(rows);
-      const input = sim.spendPool(list, s, feb);
-      const byMerchant = (alloc: Map<string, string>) =>
-        Object.fromEntries(list.filter((t: any) => t.date >= "2031-02").map((t: any) => [t.content, alloc.get(t.id)]));
-      // B 목표 없음 → 전부 혜택 큰 A
-      assert.deepEqual(byMerchant(sim.allocate(input.pool, [a, { ...b, target: null }])), { 가상카페: "A", 가상몰: "A" });
-      // B 실적 30000 미달 → 손실 대비 실적이 같은 비율이면 큰 가맹점 하나로 채운다
+      const input = sim.spendPool(list, s, { from: "2031-02", to: "2031-03" });
+      const inMonth = (alloc: Map<string, string>, m: string) =>
+        Object.fromEntries(list.filter((t: any) => t.date.startsWith(m)).map((t: any) => [t.content, alloc.get(t.id)]));
+      // B 목표 없음 → 한도까지 A, 나머지 B
+      assert.deepEqual(inMonth(sim.allocate(input.pool, [a, { ...b, target: null }]), "2031-02"), { 가상카페: "B", 가상몰: "A" });
+      // B 실적 50000 미달(몰 40000) → 2월에 카페를 옮겨 채운다(손실 1000 < 다음 달 이득 2000). 마지막 달(3월)은 채우지 않는다.
       const filled = sim.allocate(input.pool, [a, b]);
-      const got = byMerchant(filled);
-      assert.equal(got.가상카페, "A");
-      assert.equal(got.가상몰, "B");
-      // 채울 수 없으면(목표 100만) 옮기지 않는다
-      assert.deepEqual(byMerchant(sim.allocate(input.pool, [a, { ...b, target: 1_000_000 }])), { 가상카페: "A", 가상몰: "A" });
+      assert.deepEqual(inMonth(filled, "2031-02"), { 가상카페: "B", 가상몰: "B" });
+      assert.deepEqual(inMonth(filled, "2031-03"), { 가상카페: "A", 가상몰: "B" });
+      // 채울 수 없으면(목표 100만) 옮기지 않는다. 1월 실적 미달로 2월엔 B 혜택 자격이 없어 몰은 A, 한도 넘친 카페만 B
+      assert.deepEqual(inMonth(sim.allocate(input.pool, [a, { ...b, target: 1_000_000 }]), "2031-02"), { 가상카페: "B", 가상몰: "A" });
       // 수동 지정: 가맹점 > 카테고리
       const pinned = sim.allocate(input.pool, [a, b], { categories: { 식비: "B", 쇼핑: "B" }, merchants: [{ id: "p", match: "가상몰", cardId: "A" }] });
-      assert.deepEqual(byMerchant(pinned), { 가상카페: "B", 가상몰: "A" });
+      assert.deepEqual(inMonth(pinned, "2031-02"), { 가상카페: "B", 가상몰: "A" });
+    });
+
+    it("stops sending spend to a card that cannot qualify", () => {
+      const rows: Cell[][] = [];
+      for (const m of ["01", "02", "03", "04"]) rows.push(row(`2031-${m}-01`, "가상마트", -200000));
+      const a = fullCard({ target: 300000, rates: [{ id: "r", kind: "all", match: "", discount: 5, points: 0 }] });
+      const b = fullCard({ id: "B", name: "카드B", match: ["테스트카드B"], target: 0, rates: [{ id: "r", kind: "all", match: "", discount: 1, points: 0 }] });
+      const s = setup(a, [b]);
+      const opts = { from: "2031-02", to: "2031-04" };
+      const out = sim.simulate(build(rows), s, opts, [
+        { id: "ab", name: "AB", cardIds: ["A", "B"], pins: { categories: {}, merchants: [] } },
+        { id: "b", name: "B", cardIds: ["B"], pins: { categories: {}, merchants: [] } },
+      ]);
+      const [ab, onlyB] = out.scenarios.map((x: any) => x.result.net);
+      assert.equal(onlyB, 6000);
+      assert.equal(ab, 6000);
+    });
+
+    it("never fills a target at a loss (adding a card does not make a combo worse)", () => {
+      const rows: Cell[][] = [];
+      for (const m of ["01", "02", "03", "04"]) rows.push(row(`2031-${m}-01`, "가상마트", -60000), row(`2031-${m}-02`, "가상몰", -60000));
+      const a = fullCard({ target: 100000, rates: [{ id: "r", kind: "all", match: "", discount: 2, points: 0 }] });
+      const b = fullCard({ id: "B", name: "카드B", match: ["테스트카드B"], target: 0, rates: [{ id: "r", kind: "all", match: "", discount: 3, points: 0 }] });
+      const out = sim.simulate(build(rows), setup(a, [b]), { from: "2031-02", to: "2031-04" }, [
+        { id: "ab", name: "AB", cardIds: ["A", "B"], pins: { categories: {}, merchants: [] } },
+        { id: "b", name: "B", cardIds: ["B"], pins: { categories: {}, merchants: [] } },
+      ]);
+      const [ab, onlyB] = out.scenarios.map((x: any) => x.result.net);
+      assert.equal(onlyB, 10800);
+      assert.ok(ab >= onlyB, `${ab} >= ${onlyB}`);
     });
 
     it("keeps refunds on the card that got the purchase", () => {

@@ -22,7 +22,7 @@ import {
   summarizeMonth,
 } from "./lib/model.js";
 import { isPersistOn, loadState, saveState, wipeAll } from "./lib/store.js";
-import { BASELINE, allocationSummary, candidateCards, defaultPeriod, defaultScenarioCardIds, simulate } from "./lib/simulate.js";
+import { BASELINE, allocationSummary, candidateCards, defaultPeriod, defaultScenarioCardIds, monthRange, simulate, spendPool } from "./lib/simulate.js";
 
 const state = {
   tab: "import",
@@ -114,7 +114,10 @@ async function stopAndWipe() {
 function changed(rerender = true) {
   persistSoon();
   if (rerender) render();
+  else simRefresh?.();
 }
+/** 비교 탭이 열려 있을 때 결과 영역만 다시 계산·표시한다(render()가 탭을 그릴 때마다 갈아끼움). */
+let simRefresh = null;
 
 // ───────── 가져오기 ─────────
 
@@ -659,15 +662,13 @@ function renderSim() {
   if (!all.length) return emptyState();
   const s = state.settings;
   const sim = state.sim;
-  const months = monthsOf(all);
+  const data = monthsOf(all);
+  const months = monthRange(data[0], data.at(-1)); // 거래가 없는 달도 고를 수 있게
   const def = defaultPeriod(all);
   if (!sim.from || !months.includes(sim.from)) sim.from = def.from;
   if (!sim.to || !months.includes(sim.to)) sim.to = def.to;
   if (sim.from > sim.to) [sim.from, sim.to] = [sim.to, sim.from];
-  const out = simulate(all, s, { from: sim.from, to: sim.to, includeUnassigned: sim.includeUnassigned }, s.scenarios);
-  const { input, current } = out;
-  if (sim.sel !== BASELINE && !out.scenarios.some((x) => x.scenario.id === sim.sel)) sim.sel = BASELINE;
-  const n = current.result.months.length;
+  const opts = { from: sim.from, to: sim.to, includeUnassigned: sim.includeUnassigned };
 
   const periodSel = (value, key) =>
     h(
@@ -675,8 +676,28 @@ function renderSim() {
       { value, "aria-label": key === "from" ? "시작 월" : "끝 월", onchange: (e) => ((sim[key] = e.target.value), render()) },
       months.map((m) => h("option", { value: m }, monthLabel(m))),
     );
-  const sections = [];
-  sections.push(
+  // 결과 영역은 입력 칸 수정 때 이 부분만 다시 그린다(편집 칸을 갈아끼우면 blur 직후 클릭이 사라진다)
+  const info = h("div");
+  const cmp = h("section");
+  const detail = h("section");
+  const fill = () => {
+    const out = simulate(all, s, opts, s.scenarios);
+    const { input, current } = out;
+    if (sim.sel !== BASELINE && !out.scenarios.some((x) => x.scenario.id === sim.sel)) sim.sel = BASELINE;
+    info.replaceChildren(...renderSimInfo(input, current).filter(Boolean));
+    cmp.replaceChildren(...renderSimCompare(out).flat(Infinity).filter(Boolean));
+    const selected =
+      sim.sel === BASELINE
+        ? { name: "현재 결제 방식", ...current }
+        : (() => {
+            const x = out.scenarios.find((y) => y.scenario.id === sim.sel);
+            return { name: x.scenario.name, allocation: x.allocation, result: x.result };
+          })();
+    detail.replaceChildren(...renderSimDetail(selected, input).flat(Infinity).filter(Boolean));
+  };
+  fill();
+  simRefresh = fill;
+  return [
     h(
       "section",
       {},
@@ -687,83 +708,18 @@ function renderSim() {
         "같은 지출(환불 반영, 수입·이체·카드대금 제외)을 다른 카드 조합으로 결제했다면 받았을 혜택에서 연회비(연 1회)를 뺀 순혜택을 비교해요. 매달 전월 실적 충족 여부와 월 한도를 반영해요.",
       ),
       h("div", { class: "grid2" }, field("시작", periodSel(sim.from, "from")), field("끝", periodSel(sim.to, "to"))),
-      h("p", { class: "muted" }, `${n}개월 · 연회비 ${current.result.feeCount}회 차감 · 대상 지출 ${won(current.result.spend)}`),
       h(
         "label",
         { class: "check" },
         h("input", { type: "checkbox", checked: sim.includeUnassigned, onchange: (e) => ((sim.includeUnassigned = e.target.checked), render()) }),
         "간편결제 미지정 거래 포함",
       ),
-      input.unassigned.count
-        ? h(
-            "p",
-            { class: input.unassigned.included ? "muted" : "warn" },
-            `원카드를 모르는 간편결제 등 미지정 ${nf.format(input.unassigned.count)}건 · ${won(input.unassigned.amount)}`,
-            input.unassigned.included ? "을 조합 배분에 포함했어요 (현재 결제 방식에서는 어느 카드 혜택에도 들어가지 않아요)." : "은 기본으로 빠졌어요.",
-          )
-        : null,
-      current.result.offCard
-        ? h("p", { class: "muted" }, `현재 결제 방식에서 등록 카드가 아닌 결제수단 지출 ${won(current.result.offCard)}은 혜택 없이 계산해요.`)
-        : null,
+      info,
     ),
-  );
-
-  // 비교표
-  const rows = [
-    { id: BASELINE, name: "현재 결제 방식", result: current.result, diff: null },
-    ...out.scenarios.map((x) => ({ id: x.scenario.id, name: x.scenario.name, result: x.result, diff: x.diff, empty: !x.cards.length })),
-  ];
-  sections.push(
-    h(
-      "section",
-      {},
-      h("h2", {}, "조합 비교"),
-      h(
-        "div",
-        { class: "scroll" },
-        h(
-          "table",
-          { class: "cmp" },
-          h("thead", {}, h("tr", {}, h("th", {}, "조합"), h("th", {}, "혜택"), h("th", {}, "연회비"), h("th", {}, "순혜택"), h("th", {}, "현재 대비"))),
-          h(
-            "tbody",
-            {},
-            rows.map((r) =>
-              h(
-                "tr",
-                { class: r.id === sim.sel ? "sel" : "" },
-                h(
-                  "td",
-                  {},
-                  h("button", { type: "button", class: "link", onclick: () => ((sim.sel = r.id), render()) }, r.name),
-                  r.empty ? h("div", {}, badge("카드 없음", "warn")) : null,
-                  r.result.partial ? h("div", {}, badge(`조건 미입력 — 결과에 미반영: ${r.result.ignored.map((x) => x.name).join(", ")}`, "warn")) : null,
-                  r.result.cards.some((c) => c.complete && c.estimated) ? badge("추정", "est") : null,
-                ),
-                h("td", { class: "num" }, won(r.result.benefit)),
-                h("td", { class: "num" }, won(r.result.fee)),
-                h("td", { class: `num ${r.result.net < 0 ? "neg" : ""}` }, won(r.result.net)),
-                h("td", { class: `num ${r.diff > 0 ? "pos" : r.diff < 0 ? "neg" : ""}` }, r.diff == null ? "기준" : signed(r.diff)),
-              ),
-            ),
-          ),
-        ),
-      ),
-      rows.some((r) => r.result.partial)
-        ? h("p", { class: "muted" }, "미반영 카드는 혜택·연회비 모두 합계에 넣지 않았어요. 설정에서 조건을 채우면 반영돼요.")
-        : null,
-    ),
-  );
-
-  sections.push(renderScenarios(input));
-  sections.push(renderSimCards());
-
-  const selected = sim.sel === BASELINE ? { name: "현재 결제 방식", ...current } : (() => {
-    const x = out.scenarios.find((y) => y.scenario.id === sim.sel);
-    return { name: x.scenario.name, allocation: x.allocation, result: x.result };
-  })();
-  sections.push(renderSimDetail(selected, input));
-  sections.push(
+    cmp,
+    renderScenarios(spendPool(all, s, opts)),
+    renderSimCards(),
+    detail,
     h(
       "p",
       { class: "muted" },
@@ -771,8 +727,69 @@ function renderSim() {
         ? "조합·가상 카드는 설정과 함께 이 기기에 저장돼요. 설정 > 전체 삭제로 함께 지워져요."
         : "조합·가상 카드는 탭을 닫으면 사라져요. 남기려면 설정에서 '이 기기에 저장'을 켜세요.",
     ),
-  );
-  return sections;
+  ];
+}
+
+function renderSimInfo(input, current) {
+  return [
+    h("p", { class: "muted" }, `${current.result.months.length}개월 · 연회비 ${current.result.feeCount}회 차감 · 대상 지출 ${won(current.result.spend)}`),
+    input.unassigned.count
+      ? h(
+          "p",
+          { class: input.unassigned.included ? "muted" : "warn" },
+          `원카드를 모르는 간편결제 등 미지정 ${nf.format(input.unassigned.count)}건 · ${won(input.unassigned.amount)}`,
+          input.unassigned.included ? "을 조합 배분에 포함했어요 (현재 결제 방식에서는 어느 카드 혜택에도 들어가지 않아요)." : "은 기본으로 빠졌어요.",
+        )
+      : null,
+    current.result.offCard
+      ? h("p", { class: "muted" }, `현재 결제 방식에서 등록 카드가 아닌 결제수단 지출 ${won(current.result.offCard)}은 혜택 없이 계산해요.`)
+      : null,
+  ];
+}
+
+function renderSimCompare({ current, scenarios }) {
+  const sim = state.sim;
+  const rows = [
+    { id: BASELINE, name: "현재 결제 방식", result: current.result, diff: null },
+    ...scenarios.map((x) => ({ id: x.scenario.id, name: x.scenario.name, result: x.result, diff: x.diff, empty: !x.cards.length })),
+  ];
+  return [
+    h("h2", {}, "조합 비교"),
+    h(
+      "div",
+      { class: "scroll" },
+      h(
+        "table",
+        { class: "cmp" },
+        h("thead", {}, h("tr", {}, h("th", {}, "조합"), h("th", {}, "혜택"), h("th", {}, "연회비"), h("th", {}, "순혜택"), h("th", {}, "현재 대비"))),
+        h(
+          "tbody",
+          {},
+          rows.map((r) =>
+            h(
+              "tr",
+              { class: r.id === sim.sel ? "sel" : "" },
+              h(
+                "td",
+                {},
+                h("button", { type: "button", class: "link", onclick: () => ((sim.sel = r.id), render()) }, r.name),
+                r.empty ? h("div", {}, badge("카드 없음", "warn")) : null,
+                r.result.partial ? h("div", {}, badge(`조건 미입력 — 결과에 미반영: ${r.result.ignored.map((x) => x.name).join(", ")}`, "warn")) : null,
+                r.result.cards.some((c) => c.complete && c.estimated) ? badge("추정", "est") : null,
+              ),
+              h("td", { class: "num" }, won(r.result.benefit)),
+              h("td", { class: "num" }, won(r.result.fee)),
+              h("td", { class: `num ${r.result.net < 0 ? "neg" : ""}` }, won(r.result.net)),
+              h("td", { class: `num ${r.diff > 0 ? "pos" : r.diff < 0 ? "neg" : ""}` }, r.diff == null ? "기준" : signed(r.diff)),
+            ),
+          ),
+        ),
+      ),
+    ),
+    rows.some((r) => r.result.partial)
+      ? h("p", { class: "muted" }, "미반영 카드는 혜택·연회비 모두 합계에 넣지 않았어요. 설정에서 조건을 채우면 반영돼요.")
+      : null,
+  ];
 }
 
 function renderScenarios(input) {
@@ -921,9 +938,7 @@ function renderSimCards() {
 function renderSimDetail(sel, input) {
   const r = sel.result;
   const cardName = (id) => (id == null ? "카드 없음" : candidateCards(state.settings).find((c) => c.id === id)?.name ?? "(삭제된 카드)");
-  return h(
-    "section",
-    {},
+  return [
     h("h2", {}, `상세: ${sel.name}`),
     r.cards.length ? null : h("p", { class: "muted" }, "조합에 카드가 없어요."),
     r.cards.map((cr) =>
@@ -1003,7 +1018,7 @@ function renderSimDetail(sel, input) {
           ),
         ),
     ),
-  );
+  ];
 }
 
 // ───────── 설정 ─────────
@@ -1372,6 +1387,7 @@ function setTab(tab) {
 function render() {
   for (const b of document.querySelectorAll(".tabs button")) b.setAttribute("aria-selected", String(b.dataset.tab === state.tab));
   const view = document.getElementById("view");
+  simRefresh = null;
   const nodes = [VIEWS[state.tab]()].flat(Infinity).filter(Boolean);
   view.replaceChildren(...nodes);
 }

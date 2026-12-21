@@ -241,13 +241,15 @@ export function normalizeSettings(raw) {
   const base = defaultSettings();
   if (!raw || typeof raw !== "object") return base;
   const s = { ...base, ...raw };
-  const cards = (list) => (Array.isArray(list) ? list.map((c) => ({ ...newCard(), ...c, excludes: { ...newCard().excludes, ...c.excludes } })) : []);
+  const cards = (list) => (Array.isArray(list) ? list.filter((c) => c && typeof c === "object").map((c) => ({ ...newCard(), ...c, excludes: { ...newCard().excludes, ...c.excludes } })) : []);
   s.cards = cards(raw.cards);
   s.simCards = cards(raw.simCards).map((c) => ({ ...c, virtual: true, match: [] }));
   for (const k of ["methodMap", "txLinks", "statements"]) s[k] = raw[k] && typeof raw[k] === "object" ? raw[k] : {};
   for (const k of ["merchantRules", "easyPay", "excludeRules"]) s[k] = Array.isArray(raw[k]) ? raw[k] : base[k];
   s.scenarios = Array.isArray(raw.scenarios)
-    ? raw.scenarios.map((sc) => ({
+    ? raw.scenarios.filter((sc) => sc && typeof sc === "object").map((sc) => ({
+        id: newId("s"),
+        name: "조합",
         ...sc,
         cardIds: Array.isArray(sc.cardIds) ? sc.cardIds : [],
         pins: {

@@ -113,10 +113,70 @@ export function pinFor(group, pins, ids) {
   return c && ids.has(c) ? c : null;
 }
 
+const maxRate = (c) => Math.max(0, ...(c.rates ?? []).filter((r) => !rateRowIssue(r)).map((r) => (Number(r.discount) || 0) + (Number(r.points) || 0)));
+
+/** 한 달의 가맹점 묶음(같은 달 같은 가맹점 거래와 환불은 한 단위). */
+function monthGroups(txs, cards, pins, ids) {
+  const groups = new Map();
+  for (const tx of txs) {
+    const merchant = tx.content || "(내용 없음)";
+    if (!groups.has(merchant)) groups.set(merchant, { merchant, txs: [], net: 0, top: tx });
+    const g = groups.get(merchant);
+    g.txs.push(tx);
+    g.net += spendOf(tx);
+    if (spendOf(tx) > spendOf(g.top)) g.top = tx;
+  }
+  const list = [...groups.values()];
+  for (const g of list) {
+    g.category = categoryOf(g.top);
+    g.value = new Map(cards.map((c) => [c.id, g.txs.reduce((s, t) => s + (spendOf(t) * txRate(t, c)) / 100, 0)]));
+    g.perf = new Map(cards.map((c) => [c.id, g.txs.reduce((s, t) => s + (isPerformanceExcluded(t, c) ? 0 : spendOf(t)), 0)]));
+    g.pinned = pinFor(g, pins, ids);
+  }
+  return list;
+}
+
+const sumBy = (plan, cards, field) => {
+  const m = new Map(cards.map((c) => [c.id, 0]));
+  for (const [g, id] of plan) m.set(id, m.get(id) + g[field].get(id));
+  return m;
+};
+/** 배분안의 이번 달 혜택 합(월 한도 캡, 이번 달 혜택 자격이 없는 카드는 0). */
+function planBenefit(plan, cards, eligible) {
+  const value = sumBy(plan, cards, "value");
+  return cards.reduce((s, c) => s + (eligible.get(c.id) ? Math.min(Math.max(0, value.get(c.id)), limitOf(c)) : 0), 0);
+}
+
+/** 수동 지정 + 그리디: 이번 달 혜택 자격이 있는 카드 중 (남은 한도 안의) 혜택이 큰 카드. 같으면 실적 미달 카드. */
+function greedyPlan(list, cards, eligible) {
+  const plan = new Map();
+  const perf = new Map(cards.map((c) => [c.id, 0]));
+  const used = new Map(cards.map((c) => [c.id, 0]));
+  const put = (g, id) => {
+    plan.set(g, id);
+    perf.set(id, perf.get(id) + g.perf.get(id));
+    used.set(id, used.get(id) + g.value.get(id));
+  };
+  const unmet = (c) => isNum(c.target) && perf.get(c.id) < c.target;
+  for (const g of list) if (g.pinned) put(g, g.pinned);
+  const free = list.filter((g) => !g.pinned && g.net > 0).sort((a, b) => Math.max(...b.value.values()) - Math.max(...a.value.values()) || b.net - a.net);
+  for (const g of free) {
+    let best = null;
+    for (const c of cards) {
+      const gain = eligible.get(c.id) ? Math.max(0, Math.min(g.value.get(c.id), limitOf(c) - used.get(c.id))) : 0;
+      if (!best || gain > best.gain || (gain === best.gain && unmet(c) && !unmet(best.card))) best = { card: c, gain };
+    }
+    put(g, best.card.id);
+  }
+  return plan;
+}
+
 /**
- * 조합 카드에 지출을 배분한다. 단위는 월×가맹점(같은 달 같은 가맹점 거래와 환불은 같은 카드로).
- * 1) 수동 지정 2) 혜택(월 한도 남은 만큼) 큰 카드 우선 3) 실적 미달 카드는 손실이 가장 적은 거래부터 옮겨 실적을 채운다
- * (채울 수 있을 때만, 이미 실적을 채운 카드를 미달로 만들지 않게). 환불만 있는 달은 직전에 쓰던 카드로.
+ * 조합 카드에 지출을 배분한다. 단위는 월×가맹점. 달마다 앞 달 배분의 실적으로 이번 달 혜택 자격을 정하고
+ * 1) 수동 지정(가맹점 > 카테고리) 2) 자격 있는 카드 중 혜택(남은 월 한도 안) 큰 카드 우선
+ * 3) 실적 미달 카드는 손실 대비 실적이 큰 지출부터 옮겨 실적을 채운다. 단, 채울 수 있고, 다음 달 얻는 혜택
+ *    (같은 지출 패턴 가정)이 이번 달 손실보다 클 때만, 이미 채운 카드를 미달로 만들지 않게, 기간 마지막 달은 제외.
+ * 환불만 있는 가맹점은 직전에 쓰던 카드로. 전월 데이터가 없는 첫 달은 자격이 있다고 본다.
  * @returns {Map<string, string>} 거래 id → cardId
  */
 export function allocate(pool, cards, pins = {}) {
@@ -129,78 +189,52 @@ export function allocate(pool, cards, pins = {}) {
     if (!byMonth.has(m)) byMonth.set(m, []);
     byMonth.get(m).push(tx);
   }
+  const months = [...byMonth.keys()].sort();
   const lastCard = new Map(); // 가맹점 → 최근 배분 카드
-  for (const month of [...byMonth.keys()].sort()) {
-    const groups = new Map();
-    for (const tx of byMonth.get(month)) {
-      const merchant = tx.content || "(내용 없음)";
-      if (!groups.has(merchant)) groups.set(merchant, { merchant, txs: [], net: 0, top: tx });
-      const g = groups.get(merchant);
-      g.txs.push(tx);
-      g.net += spendOf(tx);
-      if (spendOf(tx) > spendOf(g.top)) g.top = tx;
-    }
-    const list = [...groups.values()];
-    for (const g of list) {
-      g.category = categoryOf(g.top);
-      g.value = new Map(cards.map((c) => [c.id, g.txs.reduce((s, t) => s + (spendOf(t) * txRate(t, c)) / 100, 0)]));
-      g.perf = new Map(cards.map((c) => [c.id, g.txs.reduce((s, t) => s + (isPerformanceExcluded(t, c) ? 0 : spendOf(t)), 0)]));
-      g.pinned = pinFor(g, pins, ids);
-    }
-    const perf = new Map(cards.map((c) => [c.id, 0]));
-    const used = new Map(cards.map((c) => [c.id, 0]));
-    const assign = (g, id) => {
-      if (g.card) {
-        perf.set(g.card, perf.get(g.card) - g.perf.get(g.card));
-        used.set(g.card, used.get(g.card) - g.value.get(g.card));
-      }
-      g.card = id;
-      perf.set(id, perf.get(id) + g.perf.get(id));
-      used.set(id, used.get(id) + g.value.get(id));
-    };
-    const unmet = (c) => isNum(c.target) && perf.get(c.id) < c.target;
-
-    for (const g of list) if (g.pinned) assign(g, g.pinned);
-    const free = list.filter((g) => !g.pinned && g.net > 0).sort((a, b) => Math.max(...b.value.values()) - Math.max(...a.value.values()) || b.net - a.net);
-    for (const g of free) {
-      let best = null;
-      for (const c of cards) {
-        const gain = Math.max(0, Math.min(g.value.get(c.id), limitOf(c) - used.get(c.id)));
-        const better = !best || gain > best.gain || (gain === best.gain && unmet(c) && !unmet(best.card));
-        if (better) best = { card: c, gain };
-      }
-      assign(g, best.card.id);
-    }
-    // 실적 채우기: 혜택이 있는(할인율 입력) 카드 중 최고 비율 순
-    const maxRate = (c) => Math.max(0, ...(c.rates ?? []).filter((r) => !rateRowIssue(r)).map((r) => (Number(r.discount) || 0) + (Number(r.points) || 0)));
+  let prevPerf = null; // 앞 달 카드별 실적
+  for (const month of months) {
+    const list = monthGroups(byMonth.get(month), cards, pins, ids);
+    const hasPrev = prevPerf && byMonth.has(prevMonth(month));
+    // 실적 기준을 모르는 카드는 배분에서는 자격 있다고 본다(결과는 미반영으로 표시)
+    const eligible = new Map(cards.map((c) => [c.id, !hasPrev || !isNum(c.target) || prevPerf.get(c.id) >= c.target]));
+    let plan = greedyPlan(list, cards, eligible);
+    const isLast = month === months.at(-1);
     const fillers = cards.filter((c) => isNum(c.target) && c.target > 0 && maxRate(c) > 0).sort((a, b) => maxRate(b) - maxRate(a));
-    for (const c of fillers) {
-      if (!unmet(c)) continue;
-      const donorOk = (g) => {
-        const d = cards.find((x) => x.id === g.card);
-        return !isNum(d.target) || perf.get(d.id) < d.target || perf.get(d.id) - g.perf.get(d.id) >= d.target;
-      };
-      const cands = free
-        .filter((g) => g.card !== c.id && g.perf.get(c.id) > 0)
-        .sort((a, b) => (a.value.get(a.card) - a.value.get(c.id)) / a.perf.get(c.id) - (b.value.get(b.card) - b.value.get(c.id)) / b.perf.get(c.id));
+    for (const c of isLast ? [] : fillers) {
+      const perf = sumBy(plan, cards, "perf");
+      if (perf.get(c.id) >= c.target) continue;
+      const cands = [...plan.keys()]
+        .filter((g) => !g.pinned && g.net > 0 && plan.get(g) !== c.id && g.perf.get(c.id) > 0)
+        .sort((a, b) => (a.value.get(plan.get(a)) - a.value.get(c.id)) / a.perf.get(c.id) - (b.value.get(plan.get(b)) - b.value.get(c.id)) / b.perf.get(c.id));
       if (cands.reduce((s, g) => s + g.perf.get(c.id), 0) < c.target - perf.get(c.id)) continue;
-      const before = list.map((g) => g.card);
+      const next = new Map(plan);
       for (const g of cands) {
-        if (!unmet(c)) break;
-        if (donorOk(g)) assign(g, c.id);
+        if (perf.get(c.id) >= c.target) break;
+        const d = cards.find((x) => x.id === next.get(g));
+        const donorMet = isNum(d.target) && perf.get(d.id) >= d.target;
+        if (donorMet && perf.get(d.id) - g.perf.get(d.id) < d.target) continue;
+        perf.set(d.id, perf.get(d.id) - g.perf.get(d.id));
+        perf.set(c.id, perf.get(c.id) + g.perf.get(c.id));
+        next.set(g, c.id);
       }
-      if (unmet(c)) list.forEach((g, i) => before[i] !== g.card && assign(g, before[i]));
+      if (perf.get(c.id) < c.target) continue;
+      const loss = planBenefit(plan, cards, eligible) - planBenefit(next, cards, eligible);
+      const on = new Map(eligible).set(c.id, true);
+      const off = new Map(eligible).set(c.id, false);
+      const gainNext = planBenefit(greedyPlan(list, cards, on), cards, on) - planBenefit(greedyPlan(list, cards, off), cards, off);
+      if (gainNext > loss) plan = next;
     }
     // 환불만 있는 가맹점
     for (const g of list) {
-      if (g.card) continue;
+      if (plan.has(g)) continue;
       const prev = lastCard.get(g.merchant);
-      assign(g, prev && ids.has(prev) ? prev : cards[0].id);
+      plan.set(g, prev && ids.has(prev) ? prev : cards[0].id);
     }
-    for (const g of list) {
-      if (g.net > 0) lastCard.set(g.merchant, g.card);
-      for (const tx of g.txs) out.set(tx.id, g.card);
+    for (const [g, id] of plan) {
+      if (g.net > 0) lastCard.set(g.merchant, id);
+      for (const tx of g.txs) out.set(tx.id, id);
     }
+    prevPerf = sumBy(plan, cards, "perf");
   }
   return out;
 }
