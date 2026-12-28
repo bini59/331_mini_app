@@ -1,0 +1,138 @@
+<!doctype html>
+<html lang="ko">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <title>개발자 영수증 — app.bini59.dev</title>
+    <meta name="description" content="GitHub 연간 활동을 감열지 영수증으로 출력하고 공유" />
+    <meta name="theme-color" content="#e7e3da" />
+    <meta property="og:type" content="website" />
+    <meta property="og:title" content="개발자 영수증" />
+    <meta property="og:description" content="GitHub 연간 활동을 감열지 영수증으로 출력하고 공유" />
+    <meta property="og:url" content="https://app.bini59.dev/apps/dev-receipt/" />
+    <link
+      rel="icon"
+      href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Cpath d='M6 2h20v28l-4-3-3 3-3-3-3 3-3-3-4 3z' fill='%23faf8f2' stroke='%231a1917' stroke-width='2'/%3E%3Cpath d='M11 10h10M11 15h10M11 20h6' stroke='%231a1917' stroke-width='2'/%3E%3C/svg%3E"
+    />
+    <link rel="stylesheet" href="./style.css" />
+  </head>
+  <body>
+    <header class="top">
+      <a href="/apps">← 모든 앱</a>
+      <button type="button" id="sound" aria-pressed="true">SOUND: ON</button>
+    </header>
+
+    <main id="main">
+      <p id="loading" class="loading">영수증을 불러오는 중…</p>
+
+      <section id="start" class="slip" hidden aria-labelledby="start-title">
+        <h1 id="start-title">개발자 영수증</h1>
+        <p class="lead">GitHub에서 보낸 1년을 영수증 한 장으로 정산합니다.</p>
+        <hr />
+        <form id="connect">
+          <label class="field">
+            <span>정산 연도</span>
+            <select id="year" name="year"></select>
+          </label>
+          <label class="check">
+            <input type="checkbox" id="private" />
+            <span>
+              비공개 레포 기여도 포함 (선택)
+              <small id="scope-note"></small>
+            </span>
+          </label>
+          <p id="unconfigured" class="note" hidden>
+            아직 GitHub 연결을 사용할 수 없습니다. 가상 데이터로 먼저 살펴보세요.
+          </p>
+          <button type="submit" id="connect-btn" class="btn primary">GitHub 연결하고 출력 시작</button>
+          <button type="button" id="demo-btn" class="btn">가상 데이터로 미리보기</button>
+        </form>
+        <hr />
+        <p class="note">
+          GitHub 토큰은 집계가 끝나는 즉시 폐기하며 저장하지 않습니다. 집계 결과도 공유 링크를 만들 때만 서버에 보관합니다.
+        </p>
+      </section>
+
+      <section id="error" class="slip" hidden aria-labelledby="error-title">
+        <p class="void" aria-hidden="true">VOID</p>
+        <h1 id="error-title" tabindex="-1"></h1>
+        <hr />
+        <p class="error-code"><span>CODE</span><span id="error-code"></span></p>
+        <p id="error-message"></p>
+        <hr />
+        <a class="btn primary" id="error-retry" href="/apps/dev-receipt/">다시 시도</a>
+        <button type="button" id="error-demo" class="btn">가상 데이터로 미리보기</button>
+      </section>
+
+      <section id="stage" hidden aria-label="영수증 출력">
+        <h1 class="sr-only" id="stage-title">개발자 영수증</h1>
+        <div class="roll">
+          <div class="printer" id="printer">
+            <div class="printer-top">
+              <span class="led" id="led"></span>
+              <strong id="model-name">GH-POS</strong>
+              <span id="printer-status">READY</span>
+            </div>
+            <div class="cells" id="cells" role="img" aria-label="진행 0/5">
+              <i></i><i></i><i></i><i></i><i></i>
+            </div>
+            <div class="slot"></div>
+          </div>
+          <div class="outlet">
+            <div class="stub" id="stub" hidden></div>
+            <div class="tear" id="tear" hidden>
+              <span class="tear-line" id="tear-line"></span>
+              <button
+                type="button"
+                id="scissors"
+                role="slider"
+                aria-label="절취선 찢기. 오른쪽으로 끌거나 오른쪽 화살표 키를 누르세요"
+                aria-valuemin="0"
+                aria-valuemax="100"
+                aria-valuenow="0"
+              >
+                <span aria-hidden="true">✂&#xFE0E;</span>
+              </button>
+              <span id="tear-pct" aria-hidden="true">0%</span>
+            </div>
+            <div class="paper-shadow" id="paper-shadow">
+              <article class="paper" id="paper" aria-label="영수증"></article>
+            </div>
+          </div>
+        </div>
+
+        <div class="dock" id="dock">
+          <div id="feed-panel">
+            <button type="button" id="feed" class="btn feed">FEED</button>
+            <p class="hint">Enter 또는 Space 키로도 출력할 수 있습니다</p>
+          </div>
+          <div id="tear-panel" hidden>
+            <p class="hint">프린터 출구의 가위를 오른쪽 끝까지 끌어 보세요</p>
+            <button type="button" id="tear-btn" class="btn">클릭해서 바로 찢기</button>
+          </div>
+          <div id="done-panel" hidden>
+            <label class="check" id="hide-row" hidden>
+              <input type="checkbox" id="hide-private" checked />
+              <span>비공개 레포명 숨기기</span>
+            </label>
+            <div class="actions">
+              <button type="button" id="save-png" class="btn primary">PNG 저장</button>
+              <button type="button" id="share" class="btn">공유 링크 복사</button>
+              <a id="cta" class="btn" href="/apps/dev-receipt/">나도 내 개발자 영수증 뽑기</a>
+            </div>
+            <input id="share-url" class="share-url" readonly hidden aria-label="공유 링크" />
+            <div class="links">
+              <button type="button" id="replay">다시 출력</button>
+              <a id="reconnect" href="/apps/dev-receipt/">다른 옵션으로 다시 연결</a>
+            </div>
+          </div>
+        </div>
+      </section>
+    </main>
+
+    <p id="live" class="sr-only" role="status"></p>
+    <p id="toast" class="toast" aria-hidden="true"></p>
+    <noscript><p class="loading">영수증을 출력하려면 JavaScript가 필요합니다.</p></noscript>
+    <script type="module" src="./app.js"></script>
+  </body>
+</html>
