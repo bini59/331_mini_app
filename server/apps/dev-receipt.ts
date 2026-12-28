@@ -31,13 +31,19 @@ export const GITHUB_API_ORIGIN = "https://api.github.com";
 
 export const STATE_COOKIE = "dev_receipt_state";
 export const STATE_TTL_MS = 10 * 60 * 1000;
-export const MAX_PENDING_STATES = 1000;
+/** 1회 사용된 state nonce 기억 개수 (재사용 방지). */
+export const MAX_USED_STATES = 10_000;
+export const OAUTH_START_RATE_WINDOW_MS = 10 * 60 * 1000;
+export const OAUTH_START_RATE_MAX = 30;
+export const MAX_PR_PAGES = 5;
 export const RESULT_TTL_MS = 5 * 60 * 1000;
 export const MAX_PENDING_RESULTS = 200;
 export const MAX_SHARE_BODY_BYTES = 64 * 1024;
 export const SHARE_TTL_SEC = 365 * 86400;
 export const SHARE_RATE_LIMIT_WINDOW_SEC = 600;
 export const SHARE_RATE_LIMIT_MAX = 10;
+/** IP와 무관한 전체 공유 생성 상한 (윈도 당). */
+export const SHARE_GLOBAL_RATE_LIMIT_MAX = 300;
 export const SHARE_ID_RE = /^[A-Za-z0-9_-]{8,12}$/;
 export const TICKET_ID_RE = /^[A-Za-z0-9_-]{16,64}$/;
 export const MIN_YEAR = 2008;
@@ -284,7 +290,7 @@ export function computeStamp(input: StampInput): { stampLabel: string; summaryLi
     stampLabel = "올빼미 개발자";
   } else if (cal.longestStreak >= 30) {
     stampLabel = "스트릭 장인";
-  } else if (cal.totalDays > 0 && cal.activeDays / cal.totalDays >= 0.6) {
+  } else if (cal.totalDays >= 30 && cal.activeDays / cal.totalDays >= 0.6) {
     stampLabel = "개근상 개발자";
   } else if (cal.activeDays >= 10 && cal.weekendDays / cal.activeDays >= 0.4) {
     stampLabel = "주말 전사";
@@ -334,6 +340,7 @@ export const RECAP_QUERY = `query DevReceipt($from: DateTime!, $to: DateTime!) {
         }
       }
       pullRequestContributions(first: 100) {
+        pageInfo { hasNextPage endCursor }
         nodes { pullRequest { createdAt merged repository { isPrivate } } }
       }
       pullRequestReviewContributions(first: 100) {
@@ -341,6 +348,17 @@ export const RECAP_QUERY = `query DevReceipt($from: DateTime!, $to: DateTime!) {
       }
       issueContributions(first: 100) {
         nodes { issue { createdAt repository { isPrivate } } }
+      }
+    }
+  }
+}`;
+
+export const PR_PAGE_QUERY = `query DevReceiptPrs($from: DateTime!, $to: DateTime!, $after: String) {
+  viewer {
+    contributionsCollection(from: $from, to: $to) {
+      pullRequestContributions(first: 100, after: $after) {
+        pageInfo { hasNextPage endCursor }
+        nodes { pullRequest { createdAt merged repository { isPrivate } } }
       }
     }
   }
@@ -503,6 +521,13 @@ function pct(value: unknown): number | null {
 
 export class ShareValidationError extends Error {}
 
+function optionalPct(value: unknown, field: string): number | null {
+  if (value === null || value === undefined) return null;
+  const n = pct(value);
+  if (n === null) throw new ShareValidationError(`invalid ${field}`);
+  return n;
+}
+
 function requireInt(value: unknown, field: string, max?: number): number {
   const n = nonNegInt(value, max);
   if (n === null) throw new ShareValidationError(`invalid ${field}`);
@@ -513,9 +538,13 @@ function requireInt(value: unknown, field: string, max?: number): number {
  * 클라이언트가 보낸 리캡 스냅샷을 검증·정규화한다. 알려진 필드만 화이트리스트로 다시 만들고,
  * `hidePrivateRepoNames`이면 비공개 레포 이름을 `Private Repo #n`으로 바꾼다.
  */
-export function normalizeShareSnapshot(input: unknown, hidePrivateRepoNames: boolean): DevReceiptRecap {
+export function normalizeShareSnapshot(
+  input: unknown,
+  hidePrivateRepoNames: boolean,
+  maxYear = 9999,
+): DevReceiptRecap {
   const r = obj(input);
-  const year = requireInt(r.year, "year", 9999);
+  const year = requireInt(r.year, "year", maxYear);
   if (year < MIN_YEAR) throw new ShareValidationError("invalid year");
 
   const profile = obj(r.profile);
@@ -555,6 +584,13 @@ export function normalizeShareSnapshot(input: unknown, hidePrivateRepoNames: boo
     monthly: monthlyRaw.map((m) => requireInt(m, "calendar.monthly")),
     weekendDays: requireInt(cal.weekendDays, "calendar.weekendDays", 366),
   };
+  if (
+    calendar.activeDays > calendar.totalDays ||
+    calendar.weekendDays > calendar.activeDays ||
+    calendar.longestStreak > calendar.activeDays
+  ) {
+    throw new ShareValidationError("inconsistent calendar");
+  }
 
   let privateIndex = 0;
   const topRepos: TopRepo[] = arr(r.topRepos)
@@ -590,13 +626,13 @@ export function normalizeShareSnapshot(input: unknown, hidePrivateRepoNames: boo
   const pullRequests: PullRequestStats = {
     mergedPrCount: requireInt(p.mergedPrCount, "pullRequests.mergedPrCount"),
     totalPrCount: requireInt(p.totalPrCount, "pullRequests.totalPrCount"),
-    mergeRatePct: p.mergeRatePct === null || p.mergeRatePct === undefined ? null : pct(p.mergeRatePct),
+    mergeRatePct: optionalPct(p.mergeRatePct, "pullRequests.mergeRatePct"),
   };
   if (pullRequests.mergedPrCount > pullRequests.totalPrCount) {
     throw new ShareValidationError("invalid pullRequests");
   }
 
-  const nightPct = r.nightPct === null || r.nightPct === undefined ? null : pct(r.nightPct);
+  const nightPct = optionalPct(r.nightPct, "nightPct");
   const generatedAtMs = typeof r.generatedAt === "string" ? Date.parse(r.generatedAt) : Number.NaN;
 
   return {
@@ -629,6 +665,7 @@ export class DevReceiptShareStore {
   private readonly now: () => number;
   private closed = false;
   private readonly countRateStmt: StatementSync;
+  private readonly countGlobalStmt: StatementSync;
   private readonly insertStmt: StatementSync;
   private readonly selectStmt: StatementSync;
   private readonly deleteExpiredStmt: StatementSync;
@@ -652,20 +689,37 @@ export class DevReceiptShareStore {
       CREATE INDEX IF NOT EXISTS shares_created ON shares(created_at);
     `);
     this.countRateStmt = this.db.prepare("SELECT COUNT(*) AS cnt FROM shares WHERE ip_hash=? AND created_at>?");
+    this.countGlobalStmt = this.db.prepare("SELECT COUNT(*) AS cnt FROM shares WHERE created_at>?");
     this.insertStmt = this.db.prepare("INSERT INTO shares(id, data, ip_hash, created_at) VALUES(?,?,?,?)");
     this.selectStmt = this.db.prepare("SELECT data FROM shares WHERE id=? AND created_at>=?");
     this.deleteExpiredStmt = this.db.prepare("DELETE FROM shares WHERE created_at<?");
   }
 
-  private static hashIp(ip: string): string {
-    return crypto.createHash("sha256").update(`dev-receipt:${ip}`, "utf8").digest("hex").slice(0, 32);
+  /** IPv6는 /64 단위로 묶어 주소 회전으로 rate limit을 우회하지 못하게 한다. */
+  static rateKey(ip: string): string {
+    let key = ip.trim().toLowerCase();
+    if (key.startsWith("::ffff:")) key = key.slice(7);
+    if (key.includes(":")) {
+      const [head = "", tail = ""] = key.split("::", 2) as [string?, string?];
+      const headParts = head ? head.split(":") : [];
+      const tailParts = tail ? tail.split(":") : [];
+      const fill = key.includes("::") ? Math.max(0, 8 - headParts.length - tailParts.length) : 0;
+      const groups = [...headParts, ...new Array<string>(fill).fill("0"), ...tailParts];
+      key = `${groups
+        .slice(0, 4)
+        .map((g) => g.replace(/^0+(?=.)/, ""))
+        .join(":")}::/64`;
+    }
+    return crypto.createHash("sha256").update(`dev-receipt:${key}`, "utf8").digest("hex").slice(0, 32);
   }
 
   create(snapshot: DevReceiptRecap, ip: string): CreateShareResult {
     const nowSec = Math.floor(this.now() / 1000);
-    const ipHash = DevReceiptShareStore.hashIp(ip);
-    const rate = this.countRateStmt.get(ipHash, nowSec - SHARE_RATE_LIMIT_WINDOW_SEC) as { cnt: number };
-    if (Number(rate.cnt) >= SHARE_RATE_LIMIT_MAX) {
+    const ipHash = DevReceiptShareStore.rateKey(ip);
+    const since = nowSec - SHARE_RATE_LIMIT_WINDOW_SEC;
+    const rate = this.countRateStmt.get(ipHash, since) as { cnt: number };
+    const global = this.countGlobalStmt.get(since) as { cnt: number };
+    if (Number(rate.cnt) >= SHARE_RATE_LIMIT_MAX || Number(global.cnt) >= SHARE_GLOBAL_RATE_LIMIT_MAX) {
       return { status: 429, error: "rate_limited" };
     }
     this.deleteExpiredStmt.run(nowSec - SHARE_TTL_SEC);
@@ -729,6 +783,23 @@ export class ExpiringMap<V> {
     return entry.expiresAt > this.now() ? entry.value : undefined;
   }
 
+  /** 삭제하지 않고 조회한다. 만료됐으면 undefined. */
+  peek(key: string): V | undefined {
+    const entry = this.entries.get(key);
+    if (!entry) return undefined;
+    if (entry.expiresAt > this.now()) return entry.value;
+    this.entries.delete(key);
+    return undefined;
+  }
+
+  /** 만료 시각은 유지한 채 값만 바꾼다 (고정 윈도 카운터용). 없으면 false. */
+  update(key: string, value: V): boolean {
+    const entry = this.entries.get(key);
+    if (!entry || entry.expiresAt <= this.now()) return false;
+    entry.value = value;
+    return true;
+  }
+
   get size(): number {
     this.prune();
     return this.entries.size;
@@ -756,7 +827,7 @@ export interface DevReceiptServiceOptions {
   now?: () => number;
 }
 
-interface PendingState {
+export interface PendingState {
   year: number;
   includePrivate: boolean;
 }
@@ -768,7 +839,10 @@ export class DevReceiptService {
   private readonly clientId: string | undefined;
   private readonly clientSecret: string | undefined;
   private readonly fetchImpl: FetchLike;
-  private readonly states: ExpiringMap<PendingState>;
+  /** state 서명 키 (프로세스마다 새로 생성; 재시작 시 진행 중인 OAuth는 invalid_state로 끝난다). */
+  private readonly stateKey = crypto.randomBytes(32);
+  private readonly usedStates: ExpiringMap<true>;
+  private readonly startRate: ExpiringMap<number>;
   private readonly results: ExpiringMap<DevReceiptRecap>;
 
   constructor(options: DevReceiptServiceOptions) {
@@ -778,7 +852,8 @@ export class DevReceiptService {
     this.origin = (options.origin?.trim() || DEFAULT_DEV_RECEIPT_ORIGIN).replace(/\/+$/, "");
     this.fetchImpl = options.fetchImpl ?? ((url, init) => fetch(url, init));
     this.store = new DevReceiptShareStore(options.dataDir, this.now);
-    this.states = new ExpiringMap(STATE_TTL_MS, MAX_PENDING_STATES, this.now);
+    this.usedStates = new ExpiringMap(STATE_TTL_MS, MAX_USED_STATES, this.now);
+    this.startRate = new ExpiringMap(OAUTH_START_RATE_WINDOW_MS, MAX_USED_STATES, this.now);
     this.results = new ExpiringMap(RESULT_TTL_MS, MAX_PENDING_RESULTS, this.now);
   }
 
@@ -803,11 +878,30 @@ export class DevReceiptService {
     return year >= MIN_YEAR && year <= current ? year : null;
   }
 
-  /** OAuth 시작: state를 메모리에 저장하고 GitHub authorize URL을 만든다. */
+  private signState(payload: string): string {
+    return crypto.createHmac("sha256", this.stateKey).update(payload, "utf8").digest("base64url");
+  }
+
+  /** `/oauth/start` IP별 rate limit. 허용되면 true. */
+  allowStart(ip: string): boolean {
+    const key = DevReceiptShareStore.rateKey(ip);
+    const count = this.startRate.peek(key) ?? 0;
+    if (count >= OAUTH_START_RATE_MAX) return false;
+    if (count === 0) this.startRate.set(key, 1);
+    else this.startRate.update(key, count + 1);
+    return true;
+  }
+
+  /**
+   * OAuth 시작: `<year>.<0|1>.<expiresAtMs>.<nonce>.<hmac>` 형태의 서명된 state를 만들고 GitHub authorize URL을 반환한다.
+   * 서버 메모리에 진행 중 state를 쌓지 않으므로 대량 요청으로 다른 사용자의 state가 밀려나지 않는다.
+   */
   beginAuthorize(year: number, includePrivate: boolean): { state: string; location: string } {
     if (!this.clientId) throw new Error("not configured");
-    const state = crypto.randomBytes(24).toString("base64url");
-    this.states.set(state, { year, includePrivate });
+    const payload = `${year}.${includePrivate ? 1 : 0}.${Math.trunc(this.now()) + STATE_TTL_MS}.${crypto
+      .randomBytes(16)
+      .toString("base64url")}`;
+    const state = `${payload}.${this.signState(payload)}`;
     const url = new URL(GITHUB_AUTHORIZE_URL);
     url.searchParams.set("client_id", this.clientId);
     url.searchParams.set("redirect_uri", this.redirectUri);
@@ -817,17 +911,23 @@ export class DevReceiptService {
     return { state, location: url.toString() };
   }
 
-  /** state를 1회 소비한다. 쿠키 값과 쿼리 값이 같고 메모리에 살아 있어야 한다. */
+  /** state를 1회 소비한다. 쿠키 값과 쿼리 값이 같고, 서명이 맞고, 만료 전이며, 처음 쓰이는 것이어야 한다. */
   consumeState(queryState: string | null, cookieState: string | null): PendingState | null {
-    if (!queryState || !cookieState) {
-      if (queryState) this.states.take(queryState);
-      return null;
-    }
+    if (!queryState || !cookieState || queryState.length > 200) return null;
     const a = Buffer.from(queryState, "utf8");
     const b = Buffer.from(cookieState, "utf8");
-    const matches = a.byteLength === b.byteLength && crypto.timingSafeEqual(a, b);
-    const pending = this.states.take(queryState);
-    return matches && pending ? pending : null;
+    if (a.byteLength !== b.byteLength || !crypto.timingSafeEqual(a, b)) return null;
+    const m = /^(\d{4})\.([01])\.(\d{1,15})\.([A-Za-z0-9_-]{16,32})\.([A-Za-z0-9_-]{43})$/.exec(queryState);
+    if (!m) return null;
+    const payload = queryState.slice(0, queryState.lastIndexOf("."));
+    const expected = Buffer.from(this.signState(payload), "utf8");
+    const actual = Buffer.from(m[5] ?? "", "utf8");
+    if (expected.byteLength !== actual.byteLength || !crypto.timingSafeEqual(expected, actual)) return null;
+    if (Number(m[3]) <= this.now()) return null;
+    const nonce = m[4] ?? "";
+    if (this.usedStates.peek(nonce)) return null;
+    this.usedStates.set(nonce, true);
+    return { year: Number(m[1]), includePrivate: m[2] === "1" };
   }
 
   private async fetchJson(url: string, init: RequestInit): Promise<{ ok: boolean; status: number; body: unknown }> {
@@ -897,6 +997,29 @@ export class DevReceiptService {
         console.warn(`[dev-receipt] GraphQL query failed (status ${gql.status})`);
         return { ok: false, error: "github_api_failed" };
       }
+      // PR 머지율·야간 비율이 연초 100건에 치우치지 않도록 PR 기여를 최대 MAX_PR_PAGES 페이지까지 이어 받는다.
+      const prConn = obj(obj(obj(viewer).contributionsCollection).pullRequestContributions);
+      const prNodes = arr(prConn.nodes).slice();
+      let pageInfo = obj(prConn.pageInfo);
+      for (let page = 1; page < MAX_PR_PAGES && pageInfo.hasNextPage === true; page += 1) {
+        const after = str(pageInfo.endCursor);
+        if (!after) break;
+        const next = await this.fetchJson(GITHUB_GRAPHQL_URL, {
+          method: "POST",
+          headers: {
+            Authorization: `bearer ${token}`,
+            "Content-Type": "application/json",
+            Accept: "application/json",
+            "User-Agent": USER_AGENT,
+          },
+          body: JSON.stringify({ query: PR_PAGE_QUERY, variables: { from, to, after } }),
+        });
+        const conn = obj(obj(obj(obj(obj(next.body).data).viewer).contributionsCollection).pullRequestContributions);
+        if (!next.ok || !Array.isArray(conn.nodes)) break;
+        prNodes.push(...conn.nodes);
+        pageInfo = obj(conn.pageInfo);
+      }
+      prConn.nodes = prNodes;
       const recap = buildRecap(viewer, { year: pending.year, includePrivate: pending.includePrivate, nowMs: this.now() });
       const ticketId = crypto.randomBytes(18).toString("base64url");
       this.results.set(ticketId, recap);
@@ -1188,8 +1311,9 @@ export function handleDevReceiptRequest(
   const secureCookie = service.origin.startsWith("https://");
 
   if (sub === "/oauth/start") {
-    if (!isRead) {
-      methodNotAllowed(res, headOnly, "GET, HEAD");
+    // HEAD(링크 프리뷰/프리페치)로 state 쿠키를 발급하지 않는다.
+    if (method !== "GET") {
+      methodNotAllowed(res, headOnly, "GET");
       return true;
     }
     if (!service.configured) {
@@ -1201,6 +1325,10 @@ export function handleDevReceiptRequest(
       sendRedirect(res, appErrorUrl("invalid_year"));
       return true;
     }
+    if (!service.allowStart(getClientIp(req))) {
+      sendRedirect(res, appErrorUrl("rate_limited"));
+      return true;
+    }
     const includePrivate = url.searchParams.get("private") === "1";
     const { state, location } = service.beginAuthorize(year, includePrivate);
     sendRedirect(res, location, {
@@ -1210,8 +1338,8 @@ export function handleDevReceiptRequest(
   }
 
   if (sub === "/oauth/callback") {
-    if (!isRead) {
-      methodNotAllowed(res, headOnly, "GET, HEAD");
+    if (method !== "GET") {
+      methodNotAllowed(res, headOnly, "GET");
       return true;
     }
     const clearCookie = { "Set-Cookie": stateCookie("", 0, secureCookie) };
@@ -1243,6 +1371,10 @@ export function handleDevReceiptRequest(
           return;
         }
         sendRedirect(res, `${DEV_RECEIPT_APP_PATH}?ready=${encodeURIComponent(result.ticketId)}`, clearCookie);
+      })
+      .catch(() => {
+        if (!res.headersSent) sendRedirect(res, appErrorUrl("github_api_failed"), clearCookie);
+        else if (!res.writableEnded) res.end();
       });
     return true;
   }
@@ -1302,13 +1434,15 @@ export function handleDevReceiptRequest(
       const rawSnapshot = parsed.snapshot !== undefined ? parsed.snapshot : parsed;
       let snapshot: DevReceiptRecap;
       try {
-        snapshot = normalizeShareSnapshot(rawSnapshot, hide);
+        snapshot = normalizeShareSnapshot(rawSnapshot, hide, service.currentYear());
       } catch (err) {
         if (err instanceof ShareValidationError) {
           sendJson(res, 400, { error: "invalid_snapshot", detail: err.message });
           return;
         }
-        throw err;
+        console.error("[dev-receipt] failed to normalize share:", err);
+        sendJson(res, 500, { error: "Internal Server Error" });
+        return;
       }
       try {
         const result = service.store.create(snapshot, getClientIp(req));
@@ -1321,6 +1455,10 @@ export function handleDevReceiptRequest(
         console.error("[dev-receipt] failed to create share:", err);
         sendJson(res, 500, { error: "Internal Server Error" });
       }
+    }).catch((err: unknown) => {
+      console.error("[dev-receipt] share request failed:", err);
+      if (!res.headersSent) sendJson(res, 500, { error: "Internal Server Error" });
+      else if (!res.writableEnded) res.end();
     });
     return true;
   }

@@ -111,7 +111,11 @@ function sampleViewer() {
   };
 }
 
-function makeGithubFetch(options: { tokenStatus?: number; graphqlStatus?: number } = {}) {
+function prNode(i: number) {
+  return { pullRequest: { createdAt: `2026-06-01T03:00:${String(i % 60).padStart(2, "0")}Z`, merged: i % 2 === 0, repository: { isPrivate: false } } };
+}
+
+function makeGithubFetch(options: { tokenStatus?: number; graphqlStatus?: number; extraPrPages?: number } = {}) {
   const calls: FetchCall[] = [];
   const fetchImpl = async (url: string, init?: RequestInit): Promise<Response> => {
     calls.push({ url, init });
@@ -127,7 +131,29 @@ function makeGithubFetch(options: { tokenStatus?: number; graphqlStatus?: number
       if (options.graphqlStatus && options.graphqlStatus !== 200) {
         return jsonResponse({ message: "Bad credentials" }, options.graphqlStatus);
       }
-      return jsonResponse({ data: { viewer: sampleViewer() } });
+      const req = JSON.parse(String(init?.body)) as { query: string; variables: { after?: string } };
+      const extra = options.extraPrPages ?? 0;
+      if (req.variables.after) {
+        const page = Number(req.variables.after.replace("cursor-", ""));
+        return jsonResponse({
+          data: {
+            viewer: {
+              contributionsCollection: {
+                pullRequestContributions: {
+                  pageInfo: { hasNextPage: page < extra, endCursor: `cursor-${page + 1}` },
+                  nodes: Array.from({ length: 100 }, (_, i) => prNode(i)),
+                },
+              },
+            },
+          },
+        });
+      }
+      const viewer = sampleViewer();
+      (viewer.contributionsCollection.pullRequestContributions as Record<string, unknown>).pageInfo = {
+        hasNextPage: extra > 0,
+        endCursor: "cursor-1",
+      };
+      return jsonResponse({ data: { viewer } });
     }
     if (url.startsWith("https://api.github.com/applications/")) {
       return new Response(null, { status: 204 });
@@ -234,7 +260,7 @@ describe("dev-receipt OAuth flow", () => {
         "https://app.example.test/api/apps/dev-receipt/oauth/callback",
       );
       const state = loc.searchParams.get("state")!;
-      assert.match(state, /^[A-Za-z0-9_-]{20,}$/);
+      assert.match(state, /^2025\.0\.\d+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]{43}$/);
       const setCookie = pub.headers.get("set-cookie")!;
       assert.match(setCookie, new RegExp(`^dev_receipt_state=${state};`));
       assert.match(setCookie, /HttpOnly/);
@@ -245,6 +271,12 @@ describe("dev-receipt OAuth flow", () => {
 
       const priv = await fetch(`${srv.baseUrl}/api/apps/dev-receipt/oauth/start?private=1`, { redirect: "manual" });
       assert.equal(new URL(priv.headers.get("location")!).searchParams.get("scope"), "read:user repo");
+      assert.match(new URL(priv.headers.get("location")!).searchParams.get("state")!, /^2026\.1\./);
+
+      // HEAD (link previews) must not mint state cookies
+      const head = await fetch(`${srv.baseUrl}/api/apps/dev-receipt/oauth/start`, { method: "HEAD", redirect: "manual" });
+      assert.equal(head.status, 405);
+      assert.equal(head.headers.get("set-cookie"), null);
 
       const badYear = await fetch(`${srv.baseUrl}/api/apps/dev-receipt/oauth/start?year=2099`, { redirect: "manual" });
       assert.equal(badYear.headers.get("location"), "/apps/dev-receipt/?error=invalid_year");
@@ -255,7 +287,13 @@ describe("dev-receipt OAuth flow", () => {
 
   it("rejects state mismatch, missing cookie, reuse, and user cancel without calling GitHub", async () => {
     const { calls, fetchImpl } = makeGithubFetch();
-    const srv = await startServer({ dataDir: tmpDataDir(), ...CONFIGURED, devReceiptFetch: fetchImpl });
+    let now = NOW_MS;
+    const srv = await startServer({
+      dataDir: tmpDataDir(),
+      ...CONFIGURED,
+      devReceiptFetch: fetchImpl,
+      devReceiptNow: () => now,
+    });
     const begin = async () => {
       const res = await fetch(`${srv.baseUrl}/api/apps/dev-receipt/oauth/start`, { redirect: "manual" });
       return { state: new URL(res.headers.get("location")!).searchParams.get("state")!, cookie: cookieFrom(res) };
@@ -270,9 +308,11 @@ describe("dev-receipt OAuth flow", () => {
       const mismatch = await callback(`code=good-code&state=${a.state}`, "dev_receipt_state=forged");
       assert.equal(mismatch.headers.get("location"), "/apps/dev-receipt/?error=invalid_state");
       assert.match(mismatch.headers.get("set-cookie") ?? "", /Max-Age=0/);
-      // state는 실패 시에도 폐기된다
-      const reuse = await callback(`code=good-code&state=${a.state}`, a.cookie);
-      assert.equal(reuse.headers.get("location"), "/apps/dev-receipt/?error=invalid_state");
+
+      // tampered payload (private 0 -> 1) with matching cookie fails the signature check
+      const tampered = a.state.replace(/^(\d{4})\.0\./, "$1.1.");
+      const tamperRes = await callback(`code=good-code&state=${tampered}`, `dev_receipt_state=${tampered}`);
+      assert.equal(tamperRes.headers.get("location"), "/apps/dev-receipt/?error=invalid_state");
 
       const b = await begin();
       const noCookie = await callback(`code=good-code&state=${b.state}`);
@@ -281,11 +321,40 @@ describe("dev-receipt OAuth flow", () => {
       const c = await begin();
       const cancel = await callback(`error=access_denied&state=${c.state}`, c.cookie);
       assert.equal(cancel.headers.get("location"), "/apps/dev-receipt/?error=access_denied");
+      // the state was consumed by the cancel, so it cannot be replayed
+      const reuse = await callback(`code=good-code&state=${c.state}`, c.cookie);
+      assert.equal(reuse.headers.get("location"), "/apps/dev-receipt/?error=invalid_state");
 
-      const d = await begin();
       const unknownState = await callback("code=good-code&state=unknown-state-value", "dev_receipt_state=unknown-state-value");
       assert.equal(unknownState.headers.get("location"), "/apps/dev-receipt/?error=invalid_state");
-      void d;
+
+      // expired after 10 minutes
+      const e = await begin();
+      now += 10 * 60 * 1000 + 1;
+      const expired = await callback(`code=good-code&state=${e.state}`, e.cookie);
+      assert.equal(expired.headers.get("location"), "/apps/dev-receipt/?error=invalid_state");
+
+      // per-IP rate limit on /oauth/start
+      let limited: string | null = null;
+      for (let i = 0; i < 40 && !limited; i += 1) {
+        const res = await fetch(`${srv.baseUrl}/api/apps/dev-receipt/oauth/start`, {
+          redirect: "manual",
+          headers: { "CF-Connecting-IP": "2001:db8:1:2::abcd" },
+        });
+        if (res.headers.get("location") === "/apps/dev-receipt/?error=rate_limited") limited = `after ${i}`;
+      }
+      assert.equal(limited, "after 30");
+      // same /64 is limited too, other prefix is not
+      const sameNet = await fetch(`${srv.baseUrl}/api/apps/dev-receipt/oauth/start`, {
+        redirect: "manual",
+        headers: { "CF-Connecting-IP": "2001:db8:1:2:ffff::1" },
+      });
+      assert.equal(sameNet.headers.get("location"), "/apps/dev-receipt/?error=rate_limited");
+      const otherNet = await fetch(`${srv.baseUrl}/api/apps/dev-receipt/oauth/start`, {
+        redirect: "manual",
+        headers: { "CF-Connecting-IP": "2001:db8:1:3::1" },
+      });
+      assert.match(otherNet.headers.get("location") ?? "", /^https:\/\/github\.com\//);
 
       assert.equal(calls.length, 0);
     } finally {
@@ -399,6 +468,27 @@ describe("dev-receipt OAuth flow", () => {
         ["octo-dev/web"],
       );
       assert.deepEqual(recap.pullRequests, { mergedPrCount: 2, totalPrCount: 3, mergeRatePct: 67 });
+    } finally {
+      await srv.close();
+    }
+  });
+
+  it("paginates PR contributions up to the page cap", async () => {
+    const { calls, fetchImpl } = makeGithubFetch({ extraPrPages: 10 });
+    const srv = await startServer({ dataDir: tmpDataDir(), ...CONFIGURED, devReceiptFetch: fetchImpl });
+    try {
+      const start = await fetch(`${srv.baseUrl}/api/apps/dev-receipt/oauth/start?private=1`, { redirect: "manual" });
+      const state = new URL(start.headers.get("location")!).searchParams.get("state")!;
+      const cb = await fetch(`${srv.baseUrl}/api/apps/dev-receipt/oauth/callback?code=good-code&state=${state}`, {
+        redirect: "manual",
+        headers: { Cookie: cookieFrom(start) },
+      });
+      const ticketId = new URL(cb.headers.get("location")!, "http://x").searchParams.get("ready")!;
+      const recap = (await (await fetch(`${srv.baseUrl}/api/apps/dev-receipt/result/${ticketId}`)).json()) as DevReceiptRecap;
+      // 4 from the first page + 4 extra pages x 100 (MAX_PR_PAGES = 5)
+      assert.equal(recap.pullRequests.totalPrCount, 404);
+      assert.equal(recap.pullRequests.mergedPrCount, 3 + 200);
+      assert.equal(calls.filter((c) => c.url === "https://api.github.com/graphql").length, 5);
     } finally {
       await srv.close();
     }
@@ -601,6 +691,14 @@ describe("dev-receipt share snapshots", () => {
     assert.equal(shown.topRepos[0]?.nameWithOwner, "octo-dev/secret-app");
 
     assert.throws(() => normalizeShareSnapshot({ ...sampleRecap(), year: "2026" }, true));
+    assert.throws(() => normalizeShareSnapshot({ ...sampleRecap(), year: 2027 }, true, 2026));
+    assert.throws(() => normalizeShareSnapshot({ ...sampleRecap(), nightPct: 150 }, true));
+    assert.throws(() =>
+      normalizeShareSnapshot({ ...sampleRecap(), calendar: { ...sampleRecap().calendar, activeDays: 400 } }, true),
+    );
+    assert.throws(() =>
+      normalizeShareSnapshot({ ...sampleRecap(), calendar: { ...sampleRecap().calendar, weekendDays: 6 } }, true),
+    );
     assert.throws(() => normalizeShareSnapshot({ ...sampleRecap(), profile: { login: "<script>" } }, true));
     const badAvatar = normalizeShareSnapshot(
       { ...sampleRecap(), profile: { login: "a", avatarUrl: "javascript:alert(1)" } },
