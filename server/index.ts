@@ -43,6 +43,12 @@ import {
   type AuthIdentity,
 } from "./auth.js";
 import {
+  DevReceiptService,
+  handleDevReceiptRequest,
+  type DevReceiptOptions,
+  type FetchLike as DevReceiptFetchLike,
+} from "./apps/dev-receipt.js";
+import {
   DEFAULT_PEPERO_TREE_SITE,
   handlePeperoTreeRequest,
   PeperoTreeStore,
@@ -84,6 +90,12 @@ export interface ServerConfig {
   auth?: AuthConfig | null;
   authFetch?: AuthFetch;
   authNow?: () => number;
+  devReceiptGithubClientId?: string;
+  devReceiptGithubClientSecret?: string;
+  /** OAuth redirect_uri·공유 URL 기준 origin (미설정 시 `DEFAULT_DEV_RECEIPT_ORIGIN`). */
+  devReceiptOrigin?: string;
+  devReceiptFetch?: DevReceiptFetchLike;
+  devReceiptNow?: () => number;
 }
 
 export interface AppRegistry {
@@ -117,6 +129,9 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): ServerConfig {
   const n2cMetaAdAccountId = env.N2C_META_AD_ACCOUNT_ID?.trim();
   const n2cClarityToken = env.N2C_CLARITY_TOKEN?.trim();
   const auth = loadAuthConfig(env);
+  const devReceiptGithubClientId = env.DEV_RECEIPT_GITHUB_CLIENT_ID?.trim();
+  const devReceiptGithubClientSecret = env.DEV_RECEIPT_GITHUB_CLIENT_SECRET?.trim();
+  const devReceiptOrigin = env.DEV_RECEIPT_ORIGIN?.trim();
 
   const config: ServerConfig = { port: parsedPort, dataDir };
   if (appsDir) {
@@ -148,6 +163,15 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): ServerConfig {
   }
   if (auth) {
     config.auth = auth;
+  }
+  if (devReceiptGithubClientId) {
+    config.devReceiptGithubClientId = devReceiptGithubClientId;
+  }
+  if (devReceiptGithubClientSecret) {
+    config.devReceiptGithubClientSecret = devReceiptGithubClientSecret;
+  }
+  if (devReceiptOrigin) {
+    config.devReceiptOrigin = devReceiptOrigin;
   }
   return config;
 }
@@ -575,6 +599,7 @@ function dispatchAppRequest(
   n2cAdsService: N2cAdsService | undefined,
   adsensePublisherId: string | undefined,
   access: AppAccessResolver,
+  devReceiptOptions: DevReceiptOptions | undefined,
 ): void {
   const privateHeaders = privateCacheControl
     ? { "Cache-Control": "private, no-store" }
@@ -590,6 +615,13 @@ function dispatchAppRequest(
   if (
     peperoTreeOptions &&
     handlePeperoTreeRequest(req, res, url, method, headOnly, peperoTreeOptions)
+  ) {
+    return;
+  }
+
+  if (
+    devReceiptOptions &&
+    handleDevReceiptRequest(req, res, url, method, headOnly, devReceiptOptions)
   ) {
     return;
   }
@@ -743,6 +775,7 @@ export function handleRequest(
   siteOptions: SiteOptions = {},
   adminOptions?: AdminOptions,
   accessStore?: AppAccessStore,
+  devReceiptOptions?: DevReceiptOptions,
 ): void {
   const adsensePublisherId = siteOptions.adsensePublisherId;
   const access = new AppAccessResolver(accessStore ?? adminOptions?.accessStore);
@@ -974,6 +1007,7 @@ export function handleRequest(
           n2cAdsService,
           adsensePublisherId,
           access,
+          devReceiptOptions,
         );
       });
     return;
@@ -996,6 +1030,7 @@ export function handleRequest(
     n2cAdsService,
     adsensePublisherId,
     access,
+    devReceiptOptions,
   );
 }
 
@@ -1039,6 +1074,27 @@ export function createServer(config: ServerConfig = loadConfig()): Server {
       ? () => shouldInjectAdsense(access.effectiveManifest(peperoTreeApp))
       : true,
   };
+  const devReceiptApp = registry.byName.get("dev-receipt");
+  const devReceiptService = new DevReceiptService({
+    dataDir: config.dataDir,
+    clientId: config.devReceiptGithubClientId,
+    clientSecret: config.devReceiptGithubClientSecret,
+    origin: config.devReceiptOrigin,
+    fetchImpl: config.devReceiptFetch,
+    now: config.devReceiptNow,
+  });
+  const devReceiptOptions: DevReceiptOptions = {
+    service: devReceiptService,
+    appDir: devReceiptApp?.rootDir ?? path.join(appsDir, "dev-receipt"),
+    ga4MeasurementId,
+    analyticsEnabled: devReceiptApp
+      ? () => shouldInjectAnalytics(access.effectiveManifest(devReceiptApp))
+      : true,
+    adsensePublisherId: siteOptions.adsensePublisherId,
+    adsenseEnabled: devReceiptApp
+      ? () => shouldInjectAdsense(access.effectiveManifest(devReceiptApp))
+      : true,
+  };
   const authVerifier = new AuthVerifier({
     config: config.auth ?? null,
     fetchImpl: config.authFetch,
@@ -1080,6 +1136,7 @@ export function createServer(config: ServerConfig = loadConfig()): Server {
       siteOptions,
       adminOptions,
       accessStore,
+      devReceiptOptions,
     );
   });
 
@@ -1088,6 +1145,7 @@ export function createServer(config: ServerConfig = loadConfig()): Server {
     kvStore.close();
     accessStore.close();
     peperoTreeStore.close();
+    devReceiptService.close();
   });
 
   return server;

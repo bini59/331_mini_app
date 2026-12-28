@@ -1,0 +1,48 @@
+<!doctype html>
+<html lang="ko">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>개발자 영수증 — app.bini59.dev</title>
+    <meta name="description" content="GitHub 연간 활동을 감열지 영수증으로 출력하고 공유" />
+    <meta property="og:type" content="website" />
+    <meta property="og:title" content="개발자 영수증" />
+    <meta property="og:description" content="GitHub 연간 활동을 감열지 영수증으로 출력하고 공유" />
+    <meta property="og:url" content="https://app.bini59.dev/apps/dev-receipt/" />
+    <style>
+      :root {
+        color-scheme: light dark;
+      }
+      body {
+        margin: 0;
+        font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, "Noto Sans KR", monospace;
+        line-height: 1.5;
+      }
+      main {
+        max-width: 420px;
+        margin: 0 auto;
+        padding: 40px 20px;
+      }
+      .back {
+        display: inline-block;
+        margin-bottom: 24px;
+        color: #4f46e5;
+        text-decoration: none;
+        font-weight: 600;
+      }
+    </style>
+  </head>
+  <body>
+    <main>
+      <a class="back" href="/apps">← 모든 앱 보기</a>
+      <h1>🧾 개발자 영수증</h1>
+      <p>GitHub 연간 활동을 감열지 영수증으로 출력하는 앱을 준비 중입니다.</p>
+    </main>
+    <!--
+      Placeholder. 프론트엔드는 후속 티켓에서 구현합니다.
+      서버 API: /api/apps/dev-receipt/config, /oauth/start?private=0|1&year=YYYY,
+      /result/:ticketId (?ready=<ticketId>로 돌아옴), /shares, /shares/:id, 공유 페이지 /apps/dev-receipt/s/:id
+      localStorage 키는 app:dev-receipt: 접두사를 사용합니다.
+    -->
+  </body>
+</html>

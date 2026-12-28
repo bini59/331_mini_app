@@ -1,0 +1,7 @@
+{
+  "name": "dev-receipt",
+  "title": "개발자 영수증",
+  "description": "GitHub 연간 활동을 감열지 영수증으로 출력하고 공유",
+  "icon": "🧾",
+  "visibility": "public"
+}
