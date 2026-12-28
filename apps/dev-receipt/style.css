@@ -681,10 +681,6 @@ h1:focus {
   gap: 8px;
 }
 
-#done-panel .check {
-  padding: 10px 0 0;
-}
-
 .links {
   display: flex;
   justify-content: space-between;

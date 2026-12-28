@@ -16,9 +16,12 @@ import {
   type CalendarStats,
   type ContributionSummary,
   type DevReceiptRecap,
+  DevReceiptService,
+  DevReceiptShareStore,
   ExpiringMap,
   MAX_SHARE_BODY_BYTES,
   normalizeShareSnapshot,
+  SHARE_GLOBAL_RATE_LIMIT_MAX,
   SHARE_RATE_LIMIT_MAX,
 } from "./apps/dev-receipt.js";
 import { createServer, loadConfig, type ServerConfig } from "./index.js";
@@ -182,6 +185,13 @@ async function startServer(config: Partial<ServerConfig> & { dataDir: string }) 
 function cookieFrom(res: Response): string {
   const setCookie = res.headers.get("set-cookie") ?? "";
   return setCookie.split(";")[0] ?? "";
+}
+
+/** 콜백 리다이렉트(`/apps/dev-receipt/s/<id>?print=1`)에서 영수증 ID를 꺼낸다. */
+function issuedId(res: Response): string {
+  const id = /^\/apps\/dev-receipt\/s\/([A-Za-z0-9_-]{8,12})\?print=1$/.exec(res.headers.get("location") ?? "")?.[1];
+  assert.ok(id, `unexpected redirect: ${res.headers.get("location")}`);
+  return id;
 }
 
 const tmpDirs: string[] = [];
@@ -363,7 +373,7 @@ describe("dev-receipt OAuth flow", () => {
     }
   });
 
-  it("exchanges the code, aggregates, revokes the token, and serves the recap once without leaking the token", async () => {
+  it("exchanges the code, aggregates, revokes the token, and saves a permanent receipt without leaking the token", async () => {
     const dataDir = tmpDataDir();
     const { calls, fetchImpl } = makeGithubFetch();
     const logs: string[] = [];
@@ -386,9 +396,9 @@ describe("dev-receipt OAuth flow", () => {
       });
       assert.equal(cb.status, 302);
       const location = cb.headers.get("location")!;
-      assert.match(location, /^\/apps\/dev-receipt\/\?ready=[A-Za-z0-9_-]{16,}$/);
+      assert.match(location, /^\/apps\/dev-receipt\/s\/[A-Za-z0-9_-]{8,12}\?print=1$/);
       assert.match(cb.headers.get("set-cookie") ?? "", /^dev_receipt_state=;.*Max-Age=0/);
-      const ticketId = new URL(location, "http://x").searchParams.get("ready")!;
+      const id = issuedId(cb);
 
       // token exchange -> GraphQL -> revoke
       assert.deepEqual(
@@ -406,35 +416,29 @@ describe("dev-receipt OAuth flow", () => {
       const gqlBody = JSON.parse(String(calls[1]!.init!.body)) as { variables: { from: string; to: string } };
       assert.deepEqual(gqlBody.variables, { from: "2026-01-01T00:00:00Z", to: "2026-12-31T23:59:59Z" });
 
-      // HEAD does not consume
-      const head = await fetch(`${srv.baseUrl}/api/apps/dev-receipt/result/${ticketId}`, { method: "HEAD" });
-      assert.equal(head.status, 404);
+      // 저장된 영수증은 여러 번 열어도 그대로다.
+      for (let i = 0; i < 3; i += 1) {
+        const res = await fetch(`${srv.baseUrl}/api/apps/dev-receipt/shares/${id}`);
+        assert.equal(res.status, 200);
+        const text = await res.text();
+        assert.ok(!text.includes(ACCESS_TOKEN));
+        assert.ok(!text.includes("client-secret-xyz"));
+        assert.ok(!text.includes("secret-app"));
+        const recap = JSON.parse(text) as DevReceiptRecap;
+        assert.equal(recap.profile.login, "octo-dev");
+        assert.equal(recap.year, 2026);
+        assert.equal(recap.includePrivate, true);
+        assert.equal(recap.contributions.totalContributions, 134);
+        assert.equal(recap.contributions.restrictedContributionsCount, 7);
+        assert.equal(recap.topRepos[0]?.nameWithOwner, "Private Repo #1");
+        assert.deepEqual(recap.pullRequests, { mergedPrCount: 3, totalPrCount: 4, mergeRatePct: 75 });
 
-      const first = await fetch(`${srv.baseUrl}/api/apps/dev-receipt/result/${ticketId}`);
-      assert.equal(first.status, 200);
-      assert.equal(first.headers.get("cache-control"), "no-store");
-      const text = await first.text();
-      assert.ok(!text.includes(ACCESS_TOKEN));
-      assert.ok(!text.includes("client-secret-xyz"));
-      const recap = JSON.parse(text) as DevReceiptRecap;
-      assert.equal(recap.profile.login, "octo-dev");
-      assert.equal(recap.year, 2026);
-      assert.equal(recap.includePrivate, true);
-      assert.equal(recap.contributions.totalContributions, 134);
-      assert.equal(recap.contributions.restrictedContributionsCount, 7);
-      assert.equal(recap.topRepos[0]?.nameWithOwner, "octo-dev/secret-app");
-      assert.deepEqual(recap.pullRequests, { mergedPrCount: 3, totalPrCount: 4, mergeRatePct: 75 });
-
-      const second = await fetch(`${srv.baseUrl}/api/apps/dev-receipt/result/${ticketId}`);
-      assert.equal(second.status, 404);
-
-      // Share it and make sure the DB never contains the token
-      const share = await fetch(`${srv.baseUrl}/api/apps/dev-receipt/shares`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ snapshot: recap }),
-      });
-      assert.equal(share.status, 200);
+        for (const url of [location, `/apps/dev-receipt/s/${id}`]) {
+          const page = await fetch(`${srv.baseUrl}${url}`, { redirect: "manual" });
+          assert.equal(page.status, 200);
+          assert.ok((await page.text()).includes(`/apps/dev-receipt/s/${id}">`));
+        }
+      }
     } finally {
       await srv.close();
       console.log = origLog;
@@ -447,6 +451,7 @@ describe("dev-receipt OAuth flow", () => {
       if (!fs.statSync(full).isFile()) continue;
       const content = fs.readFileSync(full);
       assert.ok(!content.includes(ACCESS_TOKEN), `token leaked into ${file}`);
+      assert.ok(!content.includes("secret-app"), `private repo name leaked into ${file}`);
     }
     assert.ok(logs.every((line) => !line.includes(ACCESS_TOKEN)));
   });
@@ -461,8 +466,7 @@ describe("dev-receipt OAuth flow", () => {
         redirect: "manual",
         headers: { Cookie: cookieFrom(start) },
       });
-      const ticketId = new URL(cb.headers.get("location")!, "http://x").searchParams.get("ready")!;
-      const recap = (await (await fetch(`${srv.baseUrl}/api/apps/dev-receipt/result/${ticketId}`)).json()) as DevReceiptRecap;
+      const recap = (await (await fetch(`${srv.baseUrl}/api/apps/dev-receipt/shares/${issuedId(cb)}`)).json()) as DevReceiptRecap;
       assert.equal(recap.includePrivate, false);
       assert.deepEqual(
         recap.topRepos.map((r) => r.nameWithOwner),
@@ -484,8 +488,7 @@ describe("dev-receipt OAuth flow", () => {
         redirect: "manual",
         headers: { Cookie: cookieFrom(start) },
       });
-      const ticketId = new URL(cb.headers.get("location")!, "http://x").searchParams.get("ready")!;
-      const recap = (await (await fetch(`${srv.baseUrl}/api/apps/dev-receipt/result/${ticketId}`)).json()) as DevReceiptRecap;
+      const recap = (await (await fetch(`${srv.baseUrl}/api/apps/dev-receipt/shares/${issuedId(cb)}`)).json()) as DevReceiptRecap;
       // 4 from the first page + 4 extra pages x 100 (MAX_PR_PAGES = 5)
       assert.equal(recap.pullRequests.totalPrCount, 404);
       assert.equal(recap.pullRequests.mergedPrCount, 3 + 200);
@@ -521,6 +524,44 @@ describe("dev-receipt OAuth flow", () => {
         console.warn = origWarn;
         await srv.close();
       }
+    }
+  });
+});
+
+describe("dev-receipt issued receipts", () => {
+  it("are neither blocked by nor counted toward the POST /shares rate limits", () => {
+    const store = new DevReceiptShareStore(tmpDataDir(), () => NOW_MS);
+    try {
+      const snapshot = normalizeShareSnapshot(sampleRecap(), true);
+      for (let i = 0; i < SHARE_GLOBAL_RATE_LIMIT_MAX; i += 1) store.createIssued(snapshot);
+      for (let i = 0; i < SHARE_RATE_LIMIT_MAX; i += 1) {
+        assert.equal(store.create(snapshot, "198.51.100.1").status, 200);
+      }
+      assert.equal(store.create(snapshot, "198.51.100.1").status, 429);
+      assert.deepEqual(store.get(store.createIssued(snapshot)), snapshot);
+    } finally {
+      store.close();
+    }
+  });
+
+  it("report save_failed after revoking the token when the store is unavailable", async () => {
+    const { calls, fetchImpl } = makeGithubFetch();
+    const service = new DevReceiptService({
+      dataDir: tmpDataDir(),
+      clientId: "client-id-123",
+      clientSecret: "client-secret-xyz",
+      fetchImpl,
+      now: () => NOW_MS,
+    });
+    service.close();
+    const origError = console.error;
+    console.error = () => undefined;
+    try {
+      const result = await service.exchangeAndAggregate("good-code", { year: 2026, includePrivate: false });
+      assert.deepEqual(result, { ok: false, error: "save_failed" });
+      assert.equal(calls.at(-1)?.init?.method, "DELETE");
+    } finally {
+      console.error = origError;
     }
   });
 });
@@ -660,18 +701,18 @@ describe("dev-receipt aggregation helpers", () => {
     assert.equal(recap.stampLabel, "휴면 개발자");
   });
 
-  it("ExpiringMap enforces TTL, one-time take, and entry cap", () => {
+  it("ExpiringMap enforces TTL and entry cap", () => {
     let now = 0;
     const map = new ExpiringMap<number>(1000, 2, () => now);
     map.set("a", 1);
     map.set("b", 2);
     map.set("c", 3); // evicts a
     assert.equal(map.size, 2);
-    assert.equal(map.take("a"), undefined);
-    assert.equal(map.take("b"), 2);
-    assert.equal(map.take("b"), undefined);
+    assert.equal(map.peek("a"), undefined);
+    assert.equal(map.peek("b"), 2);
+    assert.equal(map.peek("b"), 2);
     now = 1000;
-    assert.equal(map.take("c"), undefined);
+    assert.equal(map.peek("c"), undefined);
   });
 });
 
@@ -701,6 +742,10 @@ describe("dev-receipt share snapshots", () => {
       normalizeShareSnapshot({ ...sampleRecap(), calendar: { ...sampleRecap().calendar, weekendDays: 6 } }, true),
     );
     assert.throws(() => normalizeShareSnapshot({ ...sampleRecap(), profile: { login: "<script>" } }, true));
+    // Enterprise Managed User, `-`로 시작하는 오래된 계정
+    for (const login of ["octo_corp", "-octo"]) {
+      assert.equal(normalizeShareSnapshot({ ...sampleRecap(), profile: { login } }, true).profile.login, login);
+    }
     const badAvatar = normalizeShareSnapshot(
       { ...sampleRecap(), profile: { login: "a", avatarUrl: "javascript:alert(1)" } },
       true,
@@ -828,7 +873,7 @@ type Measure = (text: string, size: number, bold: boolean) => number;
 interface Helpers {
   CHUNK_COUNT: number;
   parseSharePath(pathname: string): string | null;
-  parseRoute(pathname: string, search?: string): Record<string, string>;
+  parseRoute(pathname: string, search?: string): Record<string, string | boolean>;
   buildOauthStartUrl(year: number, includePrivate: boolean): string;
   yearOptions(year: number): number[];
   describeError(code: string): { code: string; title: string; message: string; notFound: boolean };
@@ -873,12 +918,22 @@ describe("dev-receipt frontend helpers", () => {
     assert.equal(helpers.parseSharePath("/apps/dev-receipt/"), null);
 
     assert.deepEqual(helpers.parseRoute("/apps/dev-receipt/"), { view: "start" });
-    assert.deepEqual(helpers.parseRoute("/apps/dev-receipt/", "?ready=t1"), { view: "ready", ticketId: "t1" });
+    assert.deepEqual(helpers.parseRoute("/apps/dev-receipt/", "?ready=t1"), {
+      view: "error",
+      code: "result_expired",
+    });
     assert.deepEqual(helpers.parseRoute("/apps/dev-receipt/", "?error=access_denied"), {
       view: "error",
       code: "access_denied",
     });
-    assert.deepEqual(helpers.parseRoute("/apps/dev-receipt/s/abcdefgh"), { view: "share", id: "abcdefgh" });
+    for (const [search, autoplay] of [["", false], ["?print=1", true], ["?print=0", false], ["?utm=x&print=1", true]] as const) {
+      assert.deepEqual(helpers.parseRoute("/apps/dev-receipt/s/abcdefgh", search), {
+        view: "share",
+        id: "abcdefgh",
+        autoplay,
+      });
+    }
+    assert.deepEqual(helpers.parseRoute("/apps/dev-receipt/s/x", "?print=1"), { view: "error", code: "share_not_found" });
     assert.deepEqual(helpers.parseRoute("/apps/dev-receipt/s/x"), { view: "error", code: "share_not_found" });
 
     assert.equal(helpers.buildOauthStartUrl(2025, true), "/api/apps/dev-receipt/oauth/start?private=1&year=2025");
