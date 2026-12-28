@@ -4,6 +4,7 @@ import type { AddressInfo } from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { after, describe, it } from "node:test";
+import { pathToFileURL } from "node:url";
 import {
   buildRecap,
   computeCalendarStats,
@@ -810,6 +811,245 @@ describe("dev-receipt share snapshots", () => {
       assert.equal(app.title, "개발자 영수증");
       const index = await fetch(`${srv.baseUrl}/apps/dev-receipt/`);
       assert.equal(index.status, 200);
+    } finally {
+      await srv.close();
+    }
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Frontend helpers (apps/dev-receipt/helpers.js)
+// ---------------------------------------------------------------------------
+
+type Row = { t: string; k?: string; v?: string; text?: string; label?: string; value?: string; pct?: number };
+type Op = { op: string; x: number; y: number; w?: number; h?: number; text?: string; size?: number; align?: string };
+type Measure = (text: string, size: number, bold: boolean) => number;
+
+interface Helpers {
+  CHUNK_COUNT: number;
+  parseSharePath(pathname: string): string | null;
+  parseRoute(pathname: string, search?: string): Record<string, string>;
+  buildOauthStartUrl(year: number, includePrivate: boolean): string;
+  yearOptions(year: number): number[];
+  describeError(code: string): { code: string; title: string; message: string; notFound: boolean };
+  formatNumber(value: number): string;
+  formatPct(value: number): string;
+  formatPeriod(year: number, generatedAt: string): string;
+  formatPeakDay(peak: { date: string; count: number } | null): string;
+  issueNumber(recap: DevReceiptRecap): string;
+  pngFileName(recap: DevReceiptRecap): string;
+  barcodeBars(text: string): { bars: Array<{ x: number; w: number }>; modules: number };
+  heatLevels(monthly: number[], rows?: number): number[];
+  maskPrivateRepos(repos: DevReceiptRecap["topRepos"], hide: boolean): DevReceiptRecap["topRepos"];
+  verdictFor(label: string): string;
+  buildReceiptModel(
+    recap: DevReceiptRecap,
+    options: { hidePrivate: boolean; shareId: string | null; shareUrl: string; sample?: boolean },
+  ): Row[][];
+  tearProgress(start: number, dx: number, travel: number): number;
+  isTorn(progress: number): boolean;
+  fitText(text: string, max: number, measure: (s: string) => number): string;
+  wrapText(text: string, max: number, measure: (s: string) => number): string[];
+  serratedOutline(x: number, y: number, w: number, h: number, tooth?: number): Array<[number, number]>;
+  layoutReceipt(
+    model: Row[][],
+    measure: Measure,
+  ): { width: number; height: number; paper: { x: number; y: number; w: number; h: number }; ops: Op[] };
+  sampleRecap(year: number): DevReceiptRecap;
+}
+
+const helpers = (await import(pathToFileURL(path.join(APPS_DIR, "dev-receipt", "helpers.js")).href)) as Helpers;
+/** 한글은 1em, 나머지는 0.6em인 고정폭 가짜 측정기. */
+const fakeMeasure: Measure = (text, size) =>
+  Array.from(text).reduce((sum, ch) => sum + (ch.charCodeAt(0) > 0x2e80 ? size : size * 0.6), 0);
+const MODEL_OPTIONS = { hidePrivate: true, shareId: null, shareUrl: "app.example.test/apps/dev-receipt/" };
+
+describe("dev-receipt frontend helpers", () => {
+  it("parses routes and share paths", () => {
+    assert.equal(helpers.parseSharePath("/apps/dev-receipt/s/AbC_-123xyz"), "AbC_-123xyz");
+    assert.equal(helpers.parseSharePath("/apps/dev-receipt/s/AbC_-123xyz/"), "AbC_-123xyz");
+    assert.equal(helpers.parseSharePath("/apps/dev-receipt/s/short"), null);
+    assert.equal(helpers.parseSharePath("/apps/dev-receipt/s/abcdefgh/x"), null);
+    assert.equal(helpers.parseSharePath("/apps/dev-receipt/"), null);
+
+    assert.deepEqual(helpers.parseRoute("/apps/dev-receipt/"), { view: "start" });
+    assert.deepEqual(helpers.parseRoute("/apps/dev-receipt/", "?ready=t1"), { view: "ready", ticketId: "t1" });
+    assert.deepEqual(helpers.parseRoute("/apps/dev-receipt/", "?error=access_denied"), {
+      view: "error",
+      code: "access_denied",
+    });
+    assert.deepEqual(helpers.parseRoute("/apps/dev-receipt/s/abcdefgh"), { view: "share", id: "abcdefgh" });
+    assert.deepEqual(helpers.parseRoute("/apps/dev-receipt/s/x"), { view: "error", code: "share_not_found" });
+
+    assert.equal(helpers.buildOauthStartUrl(2025, true), "/api/apps/dev-receipt/oauth/start?private=1&year=2025");
+    assert.equal(helpers.buildOauthStartUrl(2026, false), "/api/apps/dev-receipt/oauth/start?private=0&year=2026");
+    assert.equal(helpers.yearOptions(2026)[0], 2026);
+    assert.equal(helpers.yearOptions(2026).at(-1), 2008);
+  });
+
+  it("describes every server error code and never echoes unknown ones", () => {
+    const server = fs.readFileSync(path.join(process.cwd(), "server", "apps", "dev-receipt.ts"), "utf8");
+    const codes = new Set(
+      [...server.matchAll(/appErrorUrl\("(\w+)"\)|ok: false(?: as const)?, error: "(\w+)"/g)].map((m) => m[1] ?? m[2] ?? ""),
+    );
+    assert.ok(codes.size >= 8);
+    for (const code of [...codes, "access_denied", "oauth_error"]) {
+      assert.notEqual(helpers.describeError(code).code, "UNKNOWN", code);
+    }
+    assert.equal(helpers.describeError("share_not_found").notFound, true);
+    for (const code of ["<img src=x>", "constructor", "__proto__"]) {
+      assert.equal(helpers.describeError(code).code, "UNKNOWN");
+    }
+  });
+
+  it("formats numbers, periods, and dates", () => {
+    assert.equal(helpers.formatNumber(1234567), "1,234,567");
+    assert.equal(helpers.formatPct(50), "50%");
+    assert.equal(helpers.formatPct(12.34), "12.3%");
+    // UTC 12-27 20:00 = KST 12-28 05:00
+    assert.equal(helpers.formatPeriod(2026, "2026-12-27T20:00:00Z"), "2026.01.01 - 2026.12.28");
+    assert.equal(helpers.formatPeriod(2025, "2026-12-27T20:00:00Z"), "2025.01.01 - 2025.12.31");
+    assert.equal(helpers.formatPeakDay({ date: "2026-12-28", count: 1200 }), "12.28(월) 1,200건");
+    assert.equal(helpers.formatPeakDay(null), "-");
+    const recap = sampleRecap();
+    assert.match(helpers.issueNumber(recap), /^2026-[0-9A-F]{6}$/);
+    assert.equal(helpers.issueNumber(recap), helpers.issueNumber(normalizeShareSnapshot(recap, true)));
+    assert.equal(helpers.pngFileName(recap), "dev-receipt-octo-dev-2026.png");
+  });
+
+  it("encodes Code 128-B barcodes", () => {
+    // 모든 문자: 심볼마다 11 module, 막대 폭 합은 짝수, 패턴은 서로 달라야 한다.
+    const patterns = new Set<string>();
+    for (let code = 32; code < 127; code += 1) {
+      const { bars, modules } = helpers.barcodeBars(String.fromCharCode(code));
+      assert.equal(modules, 11 * 3 + 13);
+      const symbol = bars.filter((b) => b.x >= 11 && b.x < 22);
+      assert.equal(symbol.length, 3);
+      assert.equal(symbol.reduce((sum, b) => sum + b.w, 0) % 2, 0);
+      patterns.add(symbol.map((b) => `${b.x}:${b.w}`).join(","));
+    }
+    assert.equal(patterns.size, 95);
+
+    // 알려진 예시: "Wikipedia"의 체크섬 값은 88 (= 문자 "x")
+    const wiki = helpers.barcodeBars("Wikipedia");
+    const checksum = wiki.bars.filter((b) => b.x >= 110 && b.x < 121).map((b) => b.x - 110);
+    const symbol88 = helpers.barcodeBars("x").bars.filter((b) => b.x >= 11 && b.x < 22).map((b) => b.x - 11);
+    assert.equal("x".charCodeAt(0) - 32, 88);
+    assert.deepEqual(checksum, symbol88);
+    assert.throws(() => helpers.barcodeBars("한글"), RangeError);
+  });
+
+  it("builds a 4-chunk receipt model", () => {
+    const recap = { ...sampleRecap(), nightPct: 30 };
+    const model = helpers.buildReceiptModel(recap, MODEL_OPTIONS);
+    assert.equal(model.length, helpers.CHUNK_COUNT);
+    const json = JSON.stringify(model);
+    assert.ok(json.includes("GITHUB MART"));
+    assert.ok(json.includes("PUBLIC + PRIVATE"));
+    assert.ok(json.includes("야간 할증"));
+    assert.ok(json.includes("Private Repo #1"));
+    assert.ok(!json.includes("secret-app"));
+    assert.ok(!json.includes("SAMPLE"));
+
+    const shown = helpers.buildReceiptModel({ ...recap, nightPct: null, includePrivate: false }, {
+      ...MODEL_OPTIONS,
+      hidePrivate: false,
+      shareId: "abcdefgh123",
+    });
+    const shownJson = JSON.stringify(shown);
+    assert.ok(shownJson.includes("octo-dev/secret-app"));
+    assert.ok(!shownJson.includes("야간 할증"));
+    assert.ok(shownJson.includes("PUBLIC ONLY"));
+    assert.equal(shown.flat().find((row) => row.t === "barcode")?.value, "abcdefgh123");
+
+    // 화면에서 가린 이름은 서버가 공유 스냅샷에 저장하는 이름과 같다.
+    assert.deepEqual(
+      helpers.maskPrivateRepos(recap.topRepos, true).map((r) => r.nameWithOwner),
+      normalizeShareSnapshot(recap, true).topRepos.map((r) => r.nameWithOwner),
+    );
+  });
+
+  it("has a verdict for every stamp label the server can issue", () => {
+    const server = fs.readFileSync(path.join(process.cwd(), "server", "apps", "dev-receipt.ts"), "utf8");
+    const labels = [...server.matchAll(/stampLabel = "([^"]+)"/g)].map((m) => m[1] ?? "");
+    assert.equal(labels.length, 10);
+    const fallback = helpers.verdictFor("없는 유형");
+    for (const label of labels) assert.notEqual(helpers.verdictFor(label), fallback, label);
+    assert.equal(helpers.verdictFor("constructor"), fallback);
+  });
+
+  it("computes heat levels and tear progress", () => {
+    assert.deepEqual(helpers.heatLevels([0, 1, 50, 100], 6), [0, 1, 3, 6]);
+    assert.deepEqual(helpers.heatLevels([0, 0]), [0, 0]);
+    assert.equal(helpers.tearProgress(0, 150, 300), 0.5);
+    assert.equal(helpers.tearProgress(0.5, 300, 300), 1);
+    assert.equal(helpers.tearProgress(0.2, -300, 300), 0);
+    assert.equal(helpers.tearProgress(0.3, 10, 0), 0.3);
+    assert.equal(helpers.isTorn(0.84), false);
+    assert.equal(helpers.isTorn(0.85), true);
+  });
+
+  it("fits and wraps text", () => {
+    const width = (s: string) => Array.from(s).length;
+    assert.equal(helpers.fitText("abcdef", 6, width), "abcdef");
+    assert.equal(helpers.fitText("abcdefg", 6, width), "abcde…");
+    assert.deepEqual(helpers.wrapText("aa bb cc", 5, width), ["aa bb", "cc"]);
+    assert.deepEqual(helpers.wrapText("a bbbbbbbb", 4, width), ["a", "bbbb", "bbbb"]);
+    assert.deepEqual(helpers.wrapText("", 4, width), []);
+    const outline = helpers.serratedOutline(10, 20, 160, 300, 8);
+    assert.equal(Math.min(...outline.map(([x]) => x)), 10);
+    assert.equal(Math.max(...outline.map(([x]) => x)), 170);
+    assert.equal(Math.min(...outline.map(([, y]) => y)), 20);
+    assert.equal(Math.max(...outline.map(([, y]) => y)), 320);
+  });
+
+  it("lays out the PNG inside the paper, even with extreme values", () => {
+    const base = helpers.sampleRecap(2026);
+    const extreme: DevReceiptRecap = {
+      ...base,
+      profile: { login: "a".repeat(39), name: null, avatarUrl: null },
+      topRepos: base.topRepos.map((r) => ({ ...r, nameWithOwner: `${"o".repeat(100)}/${"r".repeat(100)}` })),
+      topLanguages: [{ name: "가".repeat(40), percentage: 100 }],
+      stampLabel: "가".repeat(30),
+      summaryLine: "가".repeat(120),
+    };
+    for (const recap of [base, extreme, sampleRecap()]) {
+      const model = helpers.buildReceiptModel(recap, { ...MODEL_OPTIONS, hidePrivate: false });
+      const { paper, ops, width, height } = helpers.layoutReceipt(model, fakeMeasure);
+      assert.ok(paper.x + paper.w < width && paper.y + paper.h < height);
+      for (const op of ops) {
+        assert.ok(op.y >= paper.y && op.y <= paper.y + paper.h, `${op.op} y`);
+        if (op.op !== "text") continue;
+        const w = fakeMeasure(op.text ?? "", op.size ?? 0, false);
+        const x = op.align === "right" ? op.x - w : op.align === "center" ? op.x - w / 2 : op.x;
+        assert.ok(x >= paper.x && x + w <= paper.x + paper.w, `overflow: ${op.text}`);
+      }
+    }
+  });
+
+  it("sample data is internally consistent and accepted by the share validator", () => {
+    for (const year of [2024, 2026]) {
+      const sample = helpers.sampleRecap(year);
+      assert.equal(
+        sample.calendar.monthly.reduce((a, b) => a + b, 0),
+        sample.contributions.totalContributions,
+      );
+      assert.doesNotThrow(() => normalizeShareSnapshot(sample, true));
+    }
+  });
+
+  it("serves assets and keeps the page free of absolute-root assets", async () => {
+    const html = fs.readFileSync(path.join(APPS_DIR, "dev-receipt", "index.html"), "utf8");
+    assert.ok(!/(?:src|href)="\/(?!apps(?:\/dev-receipt\/)?")/.test(html));
+    assert.ok(!html.includes("gtag"));
+    const srv = await startServer({ dataDir: tmpDataDir() });
+    try {
+      for (const file of ["app.js", "helpers.js", "png.js", "sound.js"]) {
+        const res = await fetch(`${srv.baseUrl}/apps/dev-receipt/${file}`);
+        assert.equal(res.status, 200);
+        assert.match(res.headers.get("content-type") ?? "", /javascript/);
+      }
+      assert.equal((await fetch(`${srv.baseUrl}/apps/dev-receipt/style.css`)).status, 200);
     } finally {
       await srv.close();
     }
