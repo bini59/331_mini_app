@@ -11,8 +11,8 @@ import { injectAnalytics } from "../analytics.js";
  *
  * - GitHub OAuth는 데이터 추출 전용 일회성 연동이다. access token은 집계 직후 폐기(가능하면 GitHub에 revoke)하며
  *   DB/파일/로그/응답 어디에도 남기지 않는다.
- * - 집계 결과(리캡)는 메모리 임시 저장소(TTL 5분, 1회 조회 시 삭제)에만 둔다.
- * - 사용자가 공유를 선택하면 리캡 스냅샷을 정규화해 `${DATA_DIR}/dev-receipt.db`에 저장한다.
+ * - 집계 결과(리캡)는 비공개 레포명을 익명화한 스냅샷으로 `${DATA_DIR}/dev-receipt.db`에 바로 저장하고,
+ *   콜백은 여러 번 다시 열 수 있는 `/apps/dev-receipt/s/<id>`로 보낸다.
  */
 
 export type FetchLike = (url: string, init?: RequestInit) => Promise<Response>;
@@ -36,16 +36,13 @@ export const MAX_USED_STATES = 10_000;
 export const OAUTH_START_RATE_WINDOW_MS = 10 * 60 * 1000;
 export const OAUTH_START_RATE_MAX = 30;
 export const MAX_PR_PAGES = 5;
-export const RESULT_TTL_MS = 5 * 60 * 1000;
-export const MAX_PENDING_RESULTS = 200;
 export const MAX_SHARE_BODY_BYTES = 64 * 1024;
 export const SHARE_TTL_SEC = 365 * 86400;
 export const SHARE_RATE_LIMIT_WINDOW_SEC = 600;
 export const SHARE_RATE_LIMIT_MAX = 10;
-/** IP와 무관한 전체 공유 생성 상한 (윈도 당). */
+/** IP와 무관한 `POST /shares` 전체 생성 상한 (윈도 당). OAuth 발급분은 세지 않는다. */
 export const SHARE_GLOBAL_RATE_LIMIT_MAX = 300;
 export const SHARE_ID_RE = /^[A-Za-z0-9_-]{8,12}$/;
-export const TICKET_ID_RE = /^[A-Za-z0-9_-]{16,64}$/;
 export const MIN_YEAR = 2008;
 export const TOP_REPO_LIMIT = 5;
 export const TOP_LANGUAGE_LIMIT = 5;
@@ -493,7 +490,8 @@ export function buildRecap(
 // Share snapshot normalization
 // ---------------------------------------------------------------------------
 
-const LOGIN_RE = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$/;
+/** Enterprise Managed User(`이름_조직코드`)의 밑줄과 `-`로 시작하는 오래된 계정도 허용한다. */
+const LOGIN_RE = /^[A-Za-z0-9_-]{1,39}$/;
 const REPO_NAME_RE = /^[A-Za-z0-9_.-]{1,100}\/[A-Za-z0-9_.-]{1,100}$/;
 const ANON_REPO_RE = /^Private Repo #\d{1,2}$/;
 const AVATAR_URL_RE = /^https:\/\/avatars\.githubusercontent\.com\/[A-Za-z0-9_./?=&%-]{1,300}$/;
@@ -535,7 +533,7 @@ function requireInt(value: unknown, field: string, max?: number): number {
 }
 
 /**
- * 클라이언트가 보낸 리캡 스냅샷을 검증·정규화한다. 알려진 필드만 화이트리스트로 다시 만들고,
+ * 저장할 리캡 스냅샷(OAuth 집계 결과 또는 클라이언트가 보낸 값)을 검증·정규화한다. 알려진 필드만 화이트리스트로 다시 만들고,
  * `hidePrivateRepoNames`이면 비공개 레포 이름을 `Private Repo #n`으로 바꾼다.
  */
 export function normalizeShareSnapshot(
@@ -689,7 +687,9 @@ export class DevReceiptShareStore {
       CREATE INDEX IF NOT EXISTS shares_created ON shares(created_at);
     `);
     this.countRateStmt = this.db.prepare("SELECT COUNT(*) AS cnt FROM shares WHERE ip_hash=? AND created_at>?");
-    this.countGlobalStmt = this.db.prepare("SELECT COUNT(*) AS cnt FROM shares WHERE created_at>?");
+    this.countGlobalStmt = this.db.prepare(
+      "SELECT COUNT(*) AS cnt FROM shares WHERE ip_hash IS NOT NULL AND created_at>?",
+    );
     this.insertStmt = this.db.prepare("INSERT INTO shares(id, data, ip_hash, created_at) VALUES(?,?,?,?)");
     this.selectStmt = this.db.prepare("SELECT data FROM shares WHERE id=? AND created_at>=?");
     this.deleteExpiredStmt = this.db.prepare("DELETE FROM shares WHERE created_at<?");
@@ -713,6 +713,7 @@ export class DevReceiptShareStore {
     return crypto.createHash("sha256").update(`dev-receipt:${key}`, "utf8").digest("hex").slice(0, 32);
   }
 
+  /** `POST /shares`용 저장. IP별·전체 생성 rate limit을 적용한다. */
   create(snapshot: DevReceiptRecap, ip: string): CreateShareResult {
     const nowSec = Math.floor(this.now() / 1000);
     const ipHash = DevReceiptShareStore.rateKey(ip);
@@ -722,13 +723,25 @@ export class DevReceiptShareStore {
     if (Number(rate.cnt) >= SHARE_RATE_LIMIT_MAX || Number(global.cnt) >= SHARE_GLOBAL_RATE_LIMIT_MAX) {
       return { status: 429, error: "rate_limited" };
     }
+    return { status: 200, id: this.insert(snapshot, ipHash, nowSec) };
+  }
+
+  /**
+   * OAuth 발급분 저장. `/oauth/start`에서 이미 IP rate limit을 거치므로 여기서는 제한하지 않는다.
+   * `ip_hash`를 비워 두어 같은 사용자의 `POST /shares` 한도도 깎지 않는다.
+   */
+  createIssued(snapshot: DevReceiptRecap): string {
+    return this.insert(snapshot, null, Math.floor(this.now() / 1000));
+  }
+
+  private insert(snapshot: DevReceiptRecap, ipHash: string | null, nowSec: number): string {
     this.deleteExpiredStmt.run(nowSec - SHARE_TTL_SEC);
     const data = JSON.stringify(snapshot);
     for (let attempt = 0; attempt < 5; attempt += 1) {
       const id = crypto.randomBytes(8).toString("base64url"); // 11 chars
       try {
         this.insertStmt.run(id, data, ipHash, nowSec);
-        return { status: 200, id };
+        return id;
       } catch (err) {
         if (!/UNIQUE constraint failed/i.test(err instanceof Error ? err.message : String(err))) throw err;
       }
@@ -773,14 +786,6 @@ export class ExpiringMap<V> {
       this.entries.delete(oldest.value);
     }
     this.entries.set(key, { value, expiresAt: this.now() + this.ttlMs });
-  }
-
-  /** 값을 꺼내면서 삭제한다 (1회 소비). 만료됐으면 undefined. */
-  take(key: string): V | undefined {
-    const entry = this.entries.get(key);
-    if (!entry) return undefined;
-    this.entries.delete(key);
-    return entry.expiresAt > this.now() ? entry.value : undefined;
   }
 
   /** 삭제하지 않고 조회한다. 만료됐으면 undefined. */
@@ -843,7 +848,6 @@ export class DevReceiptService {
   private readonly stateKey = crypto.randomBytes(32);
   private readonly usedStates: ExpiringMap<true>;
   private readonly startRate: ExpiringMap<number>;
-  private readonly results: ExpiringMap<DevReceiptRecap>;
 
   constructor(options: DevReceiptServiceOptions) {
     this.now = options.now ?? (() => Date.now());
@@ -854,7 +858,6 @@ export class DevReceiptService {
     this.store = new DevReceiptShareStore(options.dataDir, this.now);
     this.usedStates = new ExpiringMap(STATE_TTL_MS, MAX_USED_STATES, this.now);
     this.startRate = new ExpiringMap(OAUTH_START_RATE_WINDOW_MS, MAX_USED_STATES, this.now);
-    this.results = new ExpiringMap(RESULT_TTL_MS, MAX_PENDING_RESULTS, this.now);
   }
 
   get configured(): boolean {
@@ -942,13 +945,13 @@ export class DevReceiptService {
   }
 
   /**
-   * code -> token 교환 -> GraphQL 집계 -> token revoke(best effort) -> 리캡을 임시 저장소에 넣고 ticketId 반환.
+   * code -> token 교환 -> GraphQL 집계 -> token revoke(best effort) -> 비공개 레포명을 가린 스냅샷을 저장하고 공유 id 반환.
    * 실패 시 에러 코드 문자열을 throw 대신 반환한다. token은 이 함수 밖으로 나가지 않는다.
    */
   async exchangeAndAggregate(
     code: string,
     pending: PendingState,
-  ): Promise<{ ok: true; ticketId: string } | { ok: false; error: string }> {
+  ): Promise<{ ok: true; id: string } | { ok: false; error: string }> {
     if (!this.clientId || !this.clientSecret) return { ok: false, error: "not_configured" };
 
     let token: string | null = null;
@@ -978,6 +981,7 @@ export class DevReceiptService {
       return { ok: false, error: "token_exchange_failed" };
     }
 
+    let recap: DevReceiptRecap;
     try {
       const from = `${pending.year}-01-01T00:00:00Z`;
       const to = `${pending.year}-12-31T23:59:59Z`;
@@ -1020,16 +1024,20 @@ export class DevReceiptService {
         pageInfo = obj(conn.pageInfo);
       }
       prConn.nodes = prNodes;
-      const recap = buildRecap(viewer, { year: pending.year, includePrivate: pending.includePrivate, nowMs: this.now() });
-      const ticketId = crypto.randomBytes(18).toString("base64url");
-      this.results.set(ticketId, recap);
-      return { ok: true, ticketId };
+      recap = buildRecap(viewer, { year: pending.year, includePrivate: pending.includePrivate, nowMs: this.now() });
     } catch (err) {
       console.warn("[dev-receipt] aggregation failed:", err instanceof Error ? err.name : "unknown");
       return { ok: false, error: "github_api_failed" };
     } finally {
       await this.revokeToken(token);
       token = null;
+    }
+
+    try {
+      return { ok: true, id: this.store.createIssued(normalizeShareSnapshot(recap, true, this.currentYear())) };
+    } catch (err) {
+      console.error("[dev-receipt] failed to save issued receipt:", err);
+      return { ok: false, error: "save_failed" };
     }
   }
 
@@ -1054,10 +1062,6 @@ export class DevReceiptService {
     } catch {
       // best effort
     }
-  }
-
-  takeResult(ticketId: string): DevReceiptRecap | undefined {
-    return this.results.take(ticketId);
   }
 
   close(): void {
@@ -1370,28 +1374,12 @@ export function handleDevReceiptRequest(
           sendRedirect(res, appErrorUrl(result.error), clearCookie);
           return;
         }
-        sendRedirect(res, `${DEV_RECEIPT_APP_PATH}?ready=${encodeURIComponent(result.ticketId)}`, clearCookie);
+        sendRedirect(res, `${DEV_RECEIPT_SHARE_PAGE_PREFIX}${result.id}?print=1`, clearCookie);
       })
       .catch(() => {
         if (!res.headersSent) sendRedirect(res, appErrorUrl("github_api_failed"), clearCookie);
         else if (!res.writableEnded) res.end();
       });
-    return true;
-  }
-
-  if (sub.startsWith("/result/")) {
-    if (!isRead) {
-      methodNotAllowed(res, headOnly, "GET, HEAD");
-      return true;
-    }
-    const ticketId = sub.slice("/result/".length);
-    // HEAD로는 소비하지 않는다.
-    const recap = TICKET_ID_RE.test(ticketId) && !headOnly ? service.takeResult(ticketId) : undefined;
-    if (!recap) {
-      sendJson(res, 404, { error: "not_found" }, headOnly);
-      return true;
-    }
-    sendJson(res, 200, recap);
     return true;
   }
 

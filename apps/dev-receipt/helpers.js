@@ -25,16 +25,19 @@ export function parseSharePath(pathname) {
   return m && SHARE_ID_RE.test(m[1]) ? m[1] : null;
 }
 
+/** 공유 주소의 `?print=1`은 OAuth 직후 진입이라는 뜻이다. 출력 과정을 처음부터 보여준다. */
 export function parseRoute(pathname, search = "") {
+  const params = new URLSearchParams(search);
   if (pathname.startsWith(`${APP_PATH}s/`)) {
     const id = parseSharePath(pathname);
-    return id ? { view: "share", id } : { view: "error", code: "share_not_found" };
+    return id
+      ? { view: "share", id, autoplay: params.get("print") === "1" }
+      : { view: "error", code: "share_not_found" };
   }
-  const params = new URLSearchParams(search);
   const error = params.get("error");
   if (error) return { view: "error", code: error };
-  const ready = params.get("ready");
-  if (ready) return { view: "ready", ticketId: ready };
+  // 영구 주소를 발급하기 전에 쓰던 임시 결과 주소.
+  if (params.get("ready")) return { view: "error", code: "result_expired" };
   return { view: "start" };
 }
 
@@ -59,7 +62,8 @@ const ERRORS = {
   not_configured: ["GitHub 연결 준비 중", "아직 GitHub 연결을 사용할 수 없습니다. 가상 데이터로 먼저 살펴보세요."],
   invalid_year: ["출력할 수 없는 연도", "선택한 연도의 영수증은 출력할 수 없습니다. 연도를 다시 골라 주세요."],
   rate_limited: ["요청이 너무 많습니다", "연결 시도가 많아 잠시 멈췄습니다. 10분쯤 뒤에 다시 시도해 주세요."],
-  result_expired: ["영수증이 만료되었습니다", "집계 결과는 5분 동안 한 번만 꺼낼 수 있습니다. 다시 연결해 주세요."],
+  result_expired: ["영수증이 만료되었습니다", "더 이상 쓰지 않는 임시 주소입니다. 다시 연결하면 여러 번 열 수 있는 주소로 발급됩니다."],
+  save_failed: ["영수증을 저장하지 못했습니다", "집계는 끝났지만 영수증을 보관하지 못했습니다. 잠시 뒤 다시 연결해 주세요."],
   network: ["통신 오류", "서버에 연결하지 못했습니다. 네트워크를 확인하고 다시 시도해 주세요."],
   share_not_found: ["없는 영수증입니다", "주소가 잘못되었거나 보관 기간이 지난 영수증입니다."],
 };
@@ -184,10 +188,6 @@ export function maskPrivateRepos(topRepos, hide) {
     n += 1;
     return { ...repo, nameWithOwner: `Private Repo #${n}` };
   });
-}
-
-export function hasPrivateRepos(recap) {
-  return recap.topRepos.some((repo) => repo.isPrivate);
 }
 
 const VERDICTS = {

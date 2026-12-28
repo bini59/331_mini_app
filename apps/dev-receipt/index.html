@@ -49,7 +49,7 @@
         </form>
         <hr />
         <p class="note">
-          GitHub 토큰은 집계가 끝나는 즉시 폐기하며 저장하지 않습니다. 집계 결과도 공유 링크를 만들 때만 서버에 보관합니다.
+          GitHub 토큰은 집계가 끝나는 즉시 폐기하며 저장하지 않습니다. 완성된 영수증은 다시 볼 수 있게 1년간 보관하며, 주소를 아는 사람은 누구나 볼 수 있습니다.
         </p>
       </section>
 
@@ -111,19 +111,14 @@
             <button type="button" id="tear-btn" class="btn">클릭해서 바로 찢기</button>
           </div>
           <div id="done-panel" hidden>
-            <label class="check" id="hide-row" hidden>
-              <input type="checkbox" id="hide-private" checked />
-              <span>비공개 레포명 숨기기</span>
-            </label>
             <div class="actions">
               <button type="button" id="save-png" class="btn primary">PNG 저장</button>
               <button type="button" id="share" class="btn">공유 링크 복사</button>
-              <a id="cta" class="btn" href="/apps/dev-receipt/">나도 내 개발자 영수증 뽑기</a>
+              <a id="cta" class="btn" href="/apps/dev-receipt/">새 영수증 뽑기</a>
             </div>
             <input id="share-url" class="share-url" readonly hidden aria-label="공유 링크" />
             <div class="links">
               <button type="button" id="replay">다시 출력</button>
-              <a id="reconnect" href="/apps/dev-receipt/">다른 옵션으로 다시 연결</a>
             </div>
           </div>
         </div>

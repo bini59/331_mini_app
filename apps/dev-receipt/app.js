@@ -9,7 +9,6 @@ import {
   describeError,
   formatNumber,
   formatPct,
-  hasPrivateRepos,
   isTorn,
   parseRoute,
   pngFileName,
@@ -22,25 +21,21 @@ import { playTear, playTick, unlockSound } from "./sound.js";
 
 const API = "/api/apps/dev-receipt";
 const SOUND_KEY = `${STORAGE_PREFIX}sound`;
-const RESULT_KEY = `${STORAGE_PREFIX}result`;
 
 const $ = (id) => document.getElementById(id);
 const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)");
 const track = (name, params) => window.miniapp?.track?.(name, params);
 
 const state = {
-  /** own: 내 결과, demo: 가상 데이터, share: 공유 링크 열람 */
+  /** own: OAuth 직후 내 결과, demo: 가상 데이터, share: 영구 주소 재방문·공유 링크 열람 */
   mode: "own",
   recap: null,
   /** printing(청크 출력 대기/진행) → tearing(절취 대기) → done */
   phase: "printing",
   printed: 0,
   busy: false,
-  hidePrivate: true,
-  /** 현재 화면에 반영된 공유 ID */
+  /** 저장된 영수증 ID (demo는 null) */
   shareId: null,
-  /** 숨김 여부별로 이미 발급한 공유 ID */
-  issued: new Map(),
   progress: 0,
 };
 /** 다시 출력/화면 전환 시 증가. 이전 출력의 비동기 단계가 새 화면을 건드리지 않게 한다. */
@@ -196,7 +191,8 @@ const shareUrl = () => shareUrlFor(state.shareId);
 
 function currentModel() {
   return buildReceiptModel(state.recap, {
-    hidePrivate: state.hidePrivate,
+    // 저장된 영수증은 서버가 이미 가린 이름을 그대로 쓴다.
+    hidePrivate: state.mode === "demo",
     shareId: state.shareId,
     shareUrl: shareUrl().replace(/^https?:\/\//, ""),
     sample: state.mode === "demo",
@@ -245,14 +241,10 @@ function renderStage() {
   $("feed").disabled = busy;
   $("feed").textContent = busy ? "출력 중…" : `FEED ▼ 다음 출력 (${Math.min(printed + 1, CHUNK_COUNT)}/${CHUNK_COUNT})`;
 
-  $("hide-row").hidden = !(mode !== "share" && hasPrivateRepos(state.recap));
-  $("hide-private").checked = state.hidePrivate;
-  $("share").hidden = mode !== "own";
-  $("cta").hidden = mode === "own";
-  $("cta").textContent = mode === "demo" ? "내 영수증 뽑으러 가기" : "나도 내 개발자 영수증 뽑기";
-  $("reconnect").hidden = mode !== "own";
+  $("share").hidden = !state.shareId;
+  $("cta").textContent = mode === "demo" ? "내 영수증 뽑으러 가기" : "새 영수증 뽑기";
   $("replay").textContent = mode === "share" ? "프린터로 출력 과정 보기" : "다시 출력";
-  $("share-url").hidden = mode !== "own" || !state.shareId;
+  $("share-url").hidden = !state.shareId;
   $("share-url").value = shareUrl();
 }
 
@@ -360,7 +352,7 @@ function startPrinting() {
   void feed();
 }
 
-/** 이미 찢어진 완성 영수증을 바로 보여준다 (공유 링크). */
+/** 이미 찢어진 완성 영수증을 바로 보여준다 (재방문·공유 링크). */
 function showFinished() {
   run += 1;
   Object.assign(state, { phase: "done", printed: CHUNK_COUNT, busy: false });
@@ -476,21 +468,6 @@ $("save-png").addEventListener("click", async () => {
   }
 });
 
-/**
- * 클릭 핸들러 안에서 바로 불러야 한다. Safari는 네트워크 응답을 기다린 뒤의 복사를 막으므로,
- * 아직 발급 중인 주소를 Promise째로 클립보드에 예약한다. 실패하면 false.
- */
-async function reserveCopy(textPromise) {
-  try {
-    const blob = textPromise.then((text) => new Blob([text], { type: "text/plain" }));
-    blob.catch(() => {});
-    await navigator.clipboard.write([new ClipboardItem({ "text/plain": blob })]);
-    return true;
-  } catch {
-    return false;
-  }
-}
-
 async function copyText(text) {
   try {
     await navigator.clipboard.writeText(text);
@@ -507,55 +484,13 @@ async function copyText(text) {
   }
 }
 
-async function createShare(recap, hidePrivateRepoNames) {
-  const res = await fetch(`${API}/shares`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ snapshot: recap, hidePrivateRepoNames }),
-  });
-  if (res.status === 429) throw new Error("공유 링크를 너무 많이 만들었습니다. 10분쯤 뒤에 다시 시도해 주세요");
-  if (res.status === 400) throw new Error("이 영수증은 공유 링크로 만들 수 없습니다. PNG로 저장해 주세요");
-  if (!res.ok) throw new Error("공유 링크를 만들지 못했습니다. 다시 시도해 주세요");
-  return (await res.json()).id;
-}
-
 $("share").addEventListener("click", async () => {
-  const button = $("share");
-  if (button.disabled) return;
-  const hide = state.hidePrivate;
-  button.disabled = true;
-  $("hide-private").disabled = true;
-  $("replay").disabled = true;
-  try {
-    const isNew = !state.issued.has(hide);
-    const pending = isNew ? createShare(state.recap, hide) : Promise.resolve(state.issued.get(hide));
-    const reserved = reserveCopy(pending.then(shareUrlFor));
-    const id = await pending;
-    if (isNew) track("receipt_share_created", { hide_private: hide });
-    state.issued.set(hide, id);
-    state.shareId = id;
-    renderPaper(CHUNK_COUNT);
-    renderStage();
-    const copied = (await reserved) || (await copyText(shareUrl()));
-    toast(copied ? "공유 링크를 복사했습니다" : "링크가 발급되었습니다. 아래 주소를 복사해 주세요");
-  } catch (err) {
-    toast(err instanceof TypeError ? "서버에 연결하지 못했습니다. 다시 시도해 주세요" : err.message);
-  } finally {
-    button.disabled = false;
-    $("hide-private").disabled = false;
-    $("replay").disabled = false;
-  }
+  const copied = await copyText(shareUrl());
+  toast(copied ? "공유 링크를 복사했습니다" : "복사하지 못했습니다. 아래 주소를 직접 복사해 주세요");
+  if (copied) track("receipt_link_copied", { mode: state.mode });
 });
 
 $("share-url").addEventListener("focus", () => $("share-url").select());
-
-$("hide-private").addEventListener("change", () => {
-  state.hidePrivate = $("hide-private").checked;
-  // 이전 설정으로 발급한 주소가 새 화면에 남지 않게 한다.
-  state.shareId = state.issued.get(state.hidePrivate) ?? null;
-  renderPaper(CHUNK_COUNT);
-  renderStage();
-});
 
 $("replay").addEventListener("click", startPrinting);
 $("feed").addEventListener("click", feed);
@@ -579,7 +514,7 @@ window.addEventListener("resize", () => {
 // ---------------------------------------------------------------------------
 
 function load(mode, recap, shareId = null) {
-  Object.assign(state, { mode, recap, shareId, hidePrivate: mode !== "share", issued: new Map() });
+  Object.assign(state, { mode, recap, shareId });
 }
 
 function showError(code) {
@@ -587,7 +522,7 @@ function showError(code) {
   $("error-title").textContent = info.title;
   $("error-code").textContent = info.code;
   $("error-message").textContent = info.message;
-  // 통신 오류는 같은 주소를 다시 연다. 공유 링크나 아직 유효한 결과를 잃지 않게 한다.
+  // 통신 오류는 같은 주소를 다시 연다. 방금 발급한 영수증이나 공유 링크를 잃지 않게 한다.
   $("error-retry").href = code === "network" ? location.href : APP_PATH;
   $("error-retry").textContent = info.notFound ? "나도 내 개발자 영수증 뽑기" : "다시 시도";
   showView("error");
@@ -626,7 +561,8 @@ async function showStart() {
 
 function renderScopeNote() {
   $("scope-note").textContent = $("private").checked
-    ? "repo 권한을 요청합니다. GitHub에는 읽기 전용 권한이 없어 쓰기까지 표시되지만 조회에만 씁니다."
+    ? "repo 권한을 요청합니다. GitHub에는 읽기 전용 권한이 없어 쓰기까지 표시되지만 조회에만 씁니다. " +
+      "비공개 레포 이름은 저장할 때 익명(Private Repo #1 등)으로 바뀝니다."
     : "선택하지 않으면 공개 프로필 권한(read:user)만 요청합니다.";
 }
 
@@ -638,19 +574,6 @@ $("connect").addEventListener("submit", (event) => {
 });
 $("demo-btn").addEventListener("click", () => startDemo(Number($("year").value)));
 $("error-demo").addEventListener("click", () => startDemo(kstYearNow()));
-
-/** 결과는 서버에서 한 번만 꺼낼 수 있으므로, 새로고침해도 다시 볼 수 있게 이 탭에만 보관한다. */
-async function loadResult(ticketId) {
-  try {
-    const saved = JSON.parse(storageGet("sessionStorage", RESULT_KEY) ?? "null");
-    if (saved?.ticketId === ticketId) return { recap: saved.recap };
-  } catch {
-    // 손상된 값은 무시하고 서버에서 받는다.
-  }
-  const result = await fetchRecap(`${API}/result/${encodeURIComponent(ticketId)}`, "result_expired");
-  if (result.recap) storageSet("sessionStorage", RESULT_KEY, JSON.stringify({ ticketId, recap: result.recap }));
-  return result;
-}
 
 async function fetchRecap(url, notFoundCode) {
   try {
@@ -668,15 +591,12 @@ async function main() {
   const route = parseRoute(location.pathname, location.search);
   if (route.view === "start") return showStart();
   if (route.view === "error") return showError(route.code);
-  if (route.view === "share") {
-    const { recap, error } = await fetchRecap(`${API}/shares/${route.id}`, "share_not_found");
-    if (error) return showError(error);
-    load("share", recap, route.id);
-    return showFinished();
-  }
-  const { recap, error } = await loadResult(route.ticketId);
+  const { recap, error } = await fetchRecap(`${API}/shares/${route.id}`, "share_not_found");
   if (error) return showError(error);
-  load("own", recap);
+  load(route.autoplay ? "own" : "share", recap, route.id);
+  if (!route.autoplay) return showFinished();
+  // 새로고침하거나 주소창에서 복사하면 완성된 영수증이 바로 열리게 한다.
+  history.replaceState(null, "", `${APP_PATH}s/${route.id}`);
   startPrinting();
 }
 
