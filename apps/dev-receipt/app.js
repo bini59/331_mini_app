@@ -18,7 +18,7 @@ import {
   yearOptions,
 } from "./helpers.js";
 import { renderReceiptPng } from "./png.js";
-import { playTear, playTick } from "./sound.js";
+import { playTear, playTick, unlockSound } from "./sound.js";
 
 const API = "/api/apps/dev-receipt";
 const SOUND_KEY = `${STORAGE_PREFIX}sound`;
@@ -108,8 +108,12 @@ $("sound").addEventListener("click", () => {
   soundOn = !soundOn;
   storageSet("localStorage", SOUND_KEY, soundOn ? "on" : "off");
   renderSound();
-  if (soundOn) playTick();
+  if (soundOn) void unlockSound().then((ok) => ok && playTick());
 });
+
+for (const name of ["pointerup", "click", "keydown"]) {
+  window.addEventListener(name, () => soundOn && void unlockSound(), { capture: true, passive: true });
+}
 
 // ---------------------------------------------------------------------------
 // 영수증 DOM
@@ -187,9 +191,8 @@ function renderRow(row) {
   }
 }
 
-function shareUrl() {
-  return new URL(state.shareId ? `${APP_PATH}s/${state.shareId}` : APP_PATH, location.origin).href;
-}
+const shareUrlFor = (id) => new URL(id ? `${APP_PATH}s/${id}` : APP_PATH, location.origin).href;
+const shareUrl = () => shareUrlFor(state.shareId);
 
 function currentModel() {
   return buildReceiptModel(state.recap, {
@@ -425,7 +428,7 @@ function tearOff(method) {
   const beforeTop = shadow.offsetTop;
   setProgress(0);
   state.phase = "done";
-  if (soundOn) playTear();
+  if (soundOn) void playTear();
   renderStage();
   window.scrollTo(0, 0);
   announce("영수증을 찢었습니다. 이제 저장하거나 공유할 수 있습니다.");
@@ -473,12 +476,26 @@ $("save-png").addEventListener("click", async () => {
   }
 });
 
+/**
+ * 클릭 핸들러 안에서 바로 불러야 한다. Safari는 네트워크 응답을 기다린 뒤의 복사를 막으므로,
+ * 아직 발급 중인 주소를 Promise째로 클립보드에 예약한다. 실패하면 false.
+ */
+async function reserveCopy(textPromise) {
+  try {
+    const blob = textPromise.then((text) => new Blob([text], { type: "text/plain" }));
+    blob.catch(() => {});
+    await navigator.clipboard.write([new ClipboardItem({ "text/plain": blob })]);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 async function copyText(text) {
   try {
     await navigator.clipboard.writeText(text);
     return true;
   } catch {
-    // 요청 뒤 사용자 조작 권한이 만료된 브라우저(iOS 등)를 위한 대체 경로
     const field = $("share-url");
     field.focus({ preventScroll: true });
     field.select();
@@ -497,6 +514,7 @@ async function createShare(recap, hidePrivateRepoNames) {
     body: JSON.stringify({ snapshot: recap, hidePrivateRepoNames }),
   });
   if (res.status === 429) throw new Error("공유 링크를 너무 많이 만들었습니다. 10분쯤 뒤에 다시 시도해 주세요");
+  if (res.status === 400) throw new Error("이 영수증은 공유 링크로 만들 수 없습니다. PNG로 저장해 주세요");
   if (!res.ok) throw new Error("공유 링크를 만들지 못했습니다. 다시 시도해 주세요");
   return (await res.json()).id;
 }
@@ -509,14 +527,17 @@ $("share").addEventListener("click", async () => {
   $("hide-private").disabled = true;
   $("replay").disabled = true;
   try {
-    if (!state.issued.has(hide)) {
-      state.issued.set(hide, await createShare(state.recap, hide));
-      track("receipt_share_created", { hide_private: hide });
-    }
-    state.shareId = state.issued.get(hide);
+    const isNew = !state.issued.has(hide);
+    const pending = isNew ? createShare(state.recap, hide) : Promise.resolve(state.issued.get(hide));
+    const reserved = reserveCopy(pending.then(shareUrlFor));
+    const id = await pending;
+    if (isNew) track("receipt_share_created", { hide_private: hide });
+    state.issued.set(hide, id);
+    state.shareId = id;
     renderPaper(CHUNK_COUNT);
     renderStage();
-    toast((await copyText(shareUrl())) ? "공유 링크를 복사했습니다" : "링크가 발급되었습니다. 아래 주소를 복사해 주세요");
+    const copied = (await reserved) || (await copyText(shareUrl()));
+    toast(copied ? "공유 링크를 복사했습니다" : "링크가 발급되었습니다. 아래 주소를 복사해 주세요");
   } catch (err) {
     toast(err instanceof TypeError ? "서버에 연결하지 못했습니다. 다시 시도해 주세요" : err.message);
   } finally {
@@ -566,6 +587,8 @@ function showError(code) {
   $("error-title").textContent = info.title;
   $("error-code").textContent = info.code;
   $("error-message").textContent = info.message;
+  // 통신 오류는 같은 주소를 다시 연다. 공유 링크나 아직 유효한 결과를 잃지 않게 한다.
+  $("error-retry").href = code === "network" ? location.href : APP_PATH;
   $("error-retry").textContent = info.notFound ? "나도 내 개발자 영수증 뽑기" : "다시 시도";
   showView("error");
   $("error-title").focus({ preventScroll: true });

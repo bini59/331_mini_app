@@ -2,21 +2,17 @@
 let ctx = null;
 let noise = null;
 
-function ready() {
-  const AudioCtx = window.AudioContext;
-  if (!AudioCtx) return false;
+/** 사용자 조작(클릭/키) 핸들러 안에서 불러 오디오를 깨운다. iOS는 조작 밖의 resume을 무시한다. */
+export async function unlockSound() {
+  if (!("AudioContext" in window)) return false;
   if (!ctx) {
-    ctx = new AudioCtx();
+    ctx = new AudioContext();
     noise = ctx.createBuffer(1, ctx.sampleRate, ctx.sampleRate);
     const data = noise.getChannelData(0);
     for (let i = 0; i < data.length; i += 1) data[i] = Math.random() * 2 - 1;
   }
-  // 사용자 조작 전에는 suspended 상태다. 소리를 쌓아 두지 않고 이번 것은 건너뛴다.
-  if (ctx.state !== "running") {
-    void ctx.resume().catch(() => {});
-    return false;
-  }
-  return true;
+  if (ctx.state !== "running") await ctx.resume().catch(() => {});
+  return ctx.state === "running";
 }
 
 function burst(duration, frequency, volume, q) {
@@ -36,11 +32,13 @@ function burst(duration, frequency, volume, q) {
 }
 
 export function playTick() {
-  if (ready()) burst(0.028, 2600, 0.12, 2);
+  // 아직 깨어나지 않았으면 소리를 쌓아 두지 않고 이번 틱은 건너뛴다.
+  if (ctx?.state === "running") burst(0.028, 2600, 0.12, 2);
 }
 
-export function playTear() {
-  if (!ready()) return;
+export async function playTear() {
+  const requestedAt = performance.now();
+  if (!(await unlockSound()) || performance.now() - requestedAt > 300) return;
   const filter = burst(0.42, 1800, 0.5, 0.7);
   filter.frequency.linearRampToValueAtTime(5200, ctx.currentTime + 0.4);
 }
